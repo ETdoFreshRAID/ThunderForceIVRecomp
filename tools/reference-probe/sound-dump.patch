@@ -1,0 +1,199 @@
+diff --git a/core/genesis.c b/core/genesis.c
+index 01a2ad28..b53ab62b 100644
+--- a/core/genesis.c
++++ b/core/genesis.c
+@@ -468,8 +468,10 @@ unsigned int gen_bankswitch_r(void)
+ /* Z80 Bus controller chip functions (Genesis mode)                      */
+ /* ----------------------------------------------------------------------*/
+ 
++extern void tf4_evt_log(const char *tag, unsigned cycles, unsigned v);
+ void gen_zbusreq_w(unsigned int data, unsigned int cycles)
+ {
++  tf4_evt_log("BRQ", cycles, data ? 1 : 0);
+   if (data)  /* !ZBUSREQ asserted */
+   {
+     /* check if Z80 is going to be stopped */
+@@ -510,6 +512,7 @@ void gen_zbusreq_w(unsigned int data, unsigned int cycles)
+ 
+ void gen_zreset_w(unsigned int data, unsigned int cycles)
+ {
++  tf4_evt_log("RST", cycles, data ? 1 : 0);
+   if (data)  /* !ZRESET released */
+   {
+     /* check if Z80 is going to be restarted */
+diff --git a/core/m68k/m68kcpu.c b/core/m68k/m68kcpu.c
+index 07d25143..5192be06 100644
+--- a/core/m68k/m68kcpu.c
++++ b/core/m68k/m68kcpu.c
+@@ -254,6 +254,12 @@ void m68k_set_irq_delay(unsigned int int_level)
+   m68ki_check_interrupts(); /* Level triggered (IRQ) */
+ }
+ 
++/* TF4 diagnostic coverage: executed instruction starts and JSR/JMP (ea) targets. */
++static unsigned char tf4_pc_hits[0x80000], tf4_transfer_targets[0x80000], tf4_return_targets[0x80000];
++static int tf4_last_was_jump, tf4_last_was_return;
++const unsigned char *tf4_returns(void) { return tf4_return_targets; }
++const unsigned char *tf4_hits(void) { return tf4_pc_hits; }
++const unsigned char *tf4_targets(void) { return tf4_transfer_targets; }
+ void m68k_run(unsigned int cycles) 
+ {
+   /* Make sure CPU is not already ahead */
+@@ -305,6 +311,14 @@ void m68k_run(unsigned int cycles)
+       m68k.refresh_cycles = m68k.cycles + (128*7);
+       m68k.cycles += (2*7);
+     }
++    { extern void tf4_m68k_log(unsigned pc, unsigned cycles); tf4_m68k_log(REG_PC - 2, m68k.cycles); }
++    if (REG_PC - 2 < 0x100000) {
++      tf4_pc_hits[(REG_PC - 2) >> 1] = 1;
++      if (tf4_last_was_jump) tf4_transfer_targets[(REG_PC - 2) >> 1] = 1;
++      if (tf4_last_was_return) tf4_return_targets[(REG_PC - 2) >> 1] = 1;
++    }
++    tf4_last_was_jump = (REG_IR & 0xffc0) == 0x4e80 || (REG_IR & 0xffc0) == 0x4ec0;
++    tf4_last_was_return = REG_IR == 0x4e75 || REG_IR == 0x4e77;
+ 
+     /* Execute instruction */
+     m68ki_instruction_jump_table[REG_IR]();
+diff --git a/core/sound/psg.c b/core/sound/psg.c
+index b0ac5726..f82a1e24 100644
+--- a/core/sound/psg.c
++++ b/core/sound/psg.c
+@@ -225,9 +225,11 @@ int psg_context_load(uint8 *state)
+   return bufferptr;
+ }
+ 
++extern void tf4_snd_log(int psg, unsigned cycles, unsigned a, unsigned v);
+ void psg_write(unsigned int clocks, unsigned int data)
+ {
+   int index;
++  tf4_snd_log(1, clocks, 0, data);
+ 
+   /* PSG chip synchronization */
+   if (clocks > psg.clocks)
+diff --git a/core/sound/sound.c b/core/sound/sound.c
+index dc09189c..726b03fd 100644
+--- a/core/sound/sound.c
++++ b/core/sound/sound.c
+@@ -101,6 +101,46 @@ INLINE void fm_update(int cycles)
+   }
+ }
+ 
++
++#include <stdio.h>
++#include <stdlib.h>
++/* TF4 diagnostic: whole-run chip write dump (reference side). */
++static FILE *tf4_snd_fp; static int tf4_snd_init; static unsigned tf4_snd_frame;
++void tf4_set_frame(unsigned f) { tf4_snd_frame = f; }
++static FILE *tf4_m68k_fp; static int tf4_m68k_init; static unsigned tf4_m68k_from, tf4_m68k_to;
++void tf4_m68k_log(unsigned pc, unsigned cycles)
++{
++  if (!tf4_m68k_init) {
++    const char *p = getenv("TF4_68K_TRACE"); tf4_m68k_init = 1;
++    if (p && *p) { tf4_m68k_fp = fopen(p, "w"); tf4_m68k_from = atoi(getenv("TF4_68K_FROM")); tf4_m68k_to = atoi(getenv("TF4_68K_TO")); }
++  }
++  if (!tf4_m68k_fp || tf4_snd_frame < tf4_m68k_from || tf4_snd_frame > tf4_m68k_to) return;
++  fprintf(tf4_m68k_fp, "%u %u %06X\n", tf4_snd_frame, cycles, pc & 0xffffff);
++}
++static FILE *tf4_z80_fp; static int tf4_z80_init; static unsigned tf4_z80_from, tf4_z80_to;
++void tf4_z80_log(unsigned pc, unsigned cycles, int irq)
++{
++  if (!tf4_z80_init) {
++    const char *p = getenv("TF4_Z80_TRACE"); tf4_z80_init = 1;
++    if (p && *p) { tf4_z80_fp = fopen(p, "w"); tf4_z80_from = atoi(getenv("TF4_Z80_FROM")); tf4_z80_to = atoi(getenv("TF4_Z80_TO")); }
++  }
++  if (!tf4_z80_fp || tf4_snd_frame < tf4_z80_from || tf4_snd_frame > tf4_z80_to) return;
++  fprintf(tf4_z80_fp, "%u %u %04X%s\n", tf4_snd_frame, cycles, pc & 0xffff, irq ? " INT" : "");
++}
++void tf4_snd_log(int psg, unsigned cycles, unsigned a, unsigned v);
++void tf4_evt_log(const char *tag, unsigned cycles, unsigned v)
++{
++  tf4_snd_log(-1, cycles, 0, v);
++  if (tf4_snd_fp) fprintf(tf4_snd_fp, "%u %u %s %02X\n", tf4_snd_frame, cycles, tag, v & 0xff);
++}
++void tf4_snd_log(int psg, unsigned cycles, unsigned a, unsigned v)
++{
++  if (!tf4_snd_init) { const char *p = getenv("TF4_SND_DUMP"); tf4_snd_init = 1; if (p && *p) tf4_snd_fp = fopen(p, "w"); }
++  if (!tf4_snd_fp || psg < 0) return;
++  if (psg) fprintf(tf4_snd_fp, "%u %u PSG %02X\n", tf4_snd_frame, cycles, v & 0xff);
++  else fprintf(tf4_snd_fp, "%u %u FM%u %02X\n", tf4_snd_frame, cycles, a & 3, v & 0xff);
++}
++
+ static void YM2612_Reset(unsigned int cycles)
+ {
+   /* synchronize FM chip with CPU */
+@@ -113,6 +153,7 @@ static void YM2612_Reset(unsigned int cycles)
+ 
+ static void YM2612_Write(unsigned int cycles, unsigned int a, unsigned int v)
+ {
++  tf4_snd_log(0, cycles, a, v);
+   /* detect DATA port write */
+   if (a & 1)
+   {
+@@ -139,15 +180,11 @@ static unsigned int YM2612_Read(unsigned int cycles, unsigned int a)
+     fm_update(cycles);
+ 
+     /* read FM status */
+-    if (cycles >= fm_cycles_busy)
+-    {
+-      /* BUSY flag cleared */
+-      return YM2612Read();
+-    }
+-    else
+     {
+-      /* BUSY flag set */
+-      return YM2612Read() | 0x80;
++      unsigned v = (cycles >= fm_cycles_busy) ? YM2612Read() : (YM2612Read() | 0x80);
++      if (getenv("TF4_YMR")) { extern int tf4_ym_tbc(void), tf4_ym_tac(void), tf4_ym_mode(void); tf4_evt_log("YMR", cycles, v);
++        if (getenv("TF4_YMT") && tf4_snd_fp) fprintf(tf4_snd_fp, "%u %u YMT tbc=%d tac=%d mode=%02x count=%d\n", tf4_snd_frame, cycles, tf4_ym_tbc(), tf4_ym_tac(), tf4_ym_mode(), fm_cycles_count); }
++      return v;
+     }
+   }
+ 
+@@ -216,6 +253,7 @@ static void YM3438_Reset(unsigned int cycles)
+ 
+ static void YM3438_Write(unsigned int cycles, unsigned int a, unsigned int v)
+ {
++  tf4_snd_log(0, cycles, a, v);
+   /* synchronize FM chip with CPU */
+   fm_update(cycles);
+ 
+diff --git a/core/sound/ym2612.c b/core/sound/ym2612.c
+index 4c881cfa..38d90258 100644
+--- a/core/sound/ym2612.c
++++ b/core/sound/ym2612.c
+@@ -2167,6 +2167,9 @@ void YM2612Update(int *buffer, int length)
+   INTERNAL_TIMER_B(length);
+ }
+ 
++int tf4_ym_tbc(void) { return ym2612.OPN.ST.TBC; }
++int tf4_ym_tac(void) { return ym2612.OPN.ST.TAC; }
++int tf4_ym_mode(void) { return ym2612.OPN.ST.mode; }
+ void YM2612Config(int type)
+ {
+   /* YM2612 chip type */
+diff --git a/core/z80/z80.c b/core/z80/z80.c
+index 74d5053c..2d0dca3d 100644
+--- a/core/z80/z80.c
++++ b/core/z80/z80.c
+@@ -3417,6 +3417,7 @@ void z80_reset(void)
+ /****************************************************************************
+  * Run until given cycle count 
+  ****************************************************************************/
++extern void tf4_z80_log(unsigned pc, unsigned cycles, int irq);
+ void z80_run(unsigned int cycles)
+ {
+   while( Z80.cycles < cycles )
+@@ -3424,12 +3425,14 @@ void z80_run(unsigned int cycles)
+     /* check for IRQs before each instruction */
+     if (Z80.irq_state && IFF1 && !Z80.after_ei)
+     {
++      tf4_z80_log(PCD, Z80.cycles, 1);
+       take_interrupt();
+       if (Z80.cycles >= cycles) return;
+     }
+ 
+     Z80.after_ei = FALSE;
+     R++;
++    tf4_z80_log(PCD, Z80.cycles, 0);
+     EXEC_INLINE(op,ROP());
+   }
+ } 

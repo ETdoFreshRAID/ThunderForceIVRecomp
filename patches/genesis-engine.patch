@@ -1,0 +1,2863 @@
+diff --git a/cmake/GenesisFixupMacOSBundle.cmake b/cmake/GenesisFixupMacOSBundle.cmake
+index e37a40e..bbbe64b 100644
+--- a/cmake/GenesisFixupMacOSBundle.cmake
++++ b/cmake/GenesisFixupMacOSBundle.cmake
+@@ -13,7 +13,14 @@ foreach(_library IN LISTS _runtime_libraries)
+     file(COPY "${_library}" DESTINATION "${_frameworks}" FOLLOW_SYMLINK_CHAIN)
+     list(APPEND _embedded_runtime_libraries "${_frameworks}/${_library_name}")
+ endforeach()
+-fixup_bundle("${GENESIS_APP_BUNDLE}" "${_embedded_runtime_libraries}" "")
++# Name the executable itself: BundleUtilities reads CFBundleExecutable with a
++# line regex that does not unwrap the CDATA the Info.plist template uses, so
++# it rejects the .app directory as "not a valid bundle".
++if(DEFINED GENESIS_APP_EXECUTABLE AND EXISTS "${GENESIS_APP_EXECUTABLE}")
++    fixup_bundle("${GENESIS_APP_EXECUTABLE}" "${_embedded_runtime_libraries}" "")
++else()
++    fixup_bundle("${GENESIS_APP_BUNDLE}" "${_embedded_runtime_libraries}" "")
++endif()
+ 
+ if(GENESIS_ADHOC_SIGN)
+     find_program(GENESIS_CODESIGN_EXECUTABLE codesign)
+diff --git a/cmake/GenesisRecompMacOS.cmake b/cmake/GenesisRecompMacOS.cmake
+index 514f911..d1effd9 100644
+--- a/cmake/GenesisRecompMacOS.cmake
++++ b/cmake/GenesisRecompMacOS.cmake
+@@ -104,6 +104,7 @@ function(genesisrecomp_macos_bundle target)
+     add_custom_command(TARGET ${target} POST_BUILD
+         COMMAND "${CMAKE_COMMAND}"
+             "-DGENESIS_APP_BUNDLE=$<TARGET_BUNDLE_DIR:${target}>"
++            "-DGENESIS_APP_EXECUTABLE=$<TARGET_FILE:${target}>"
+             "-DGENESIS_ADHOC_SIGN=$<BOOL:${GENESIS_MACOS_ADHOC_SIGN}>"
+             "-DGENESIS_RUNTIME_LIBRARIES=$<JOIN:${_runtime_libraries},|>"
+             -P "${_module_dir}/GenesisFixupMacOSBundle.cmake"
+diff --git a/recompiler/src/game_config.c b/recompiler/src/game_config.c
+index 3e97d3b..d143be5 100644
+--- a/recompiler/src/game_config.c
++++ b/recompiler/src/game_config.c
+@@ -497,8 +497,21 @@ bool game_config_load(GameConfig *cfg, const char *path) {
+             L->ws_extra_ram_addr   = toml_u32_or(ws, "extra_ram_addr", 0);
+             L->ws_max_extra_cells  = (int)toml_u32_or(ws, "max_extra_cells", 0);
+             L->ws_level_started_addr = toml_u32_or(ws, "level_started_addr", 0);
++            L->ws_transition_addr    = toml_u32_or(ws, "transition_addr", 0);
++            L->ws_zero_mode_active_addr = toml_u32_or(ws, "zero_mode_active_addr", 0);
+             L->ws_two_player_addr    = toml_u32_or(ws, "two_player_addr", 0);
+             L->ws_redraw_flag_addr   = toml_u32_or(ws, "redraw_flag_addr", 0);
++            L->ws_mode_addr          = toml_u32_or(ws, "mode_addr", 0);
++            toml_array_t *mr = toml_array_in(ws, "mode_range");
++            if (mr && toml_array_nelem(mr) == 2) {
++                toml_datum_t lo = toml_int_at(mr, 0), hi = toml_int_at(mr, 1);
++                if (lo.ok && hi.ok) { L->ws_mode_min = (uint8_t)lo.u.i; L->ws_mode_max = (uint8_t)hi.u.i; }
++            }
++            L->ws_min_window_rows    = (uint16_t)toml_u32_or(ws, "min_window_rows", 0);
++            L->ws_max_empty_pct      = (uint8_t)toml_u32_or(ws, "max_empty_margin_pct", 0);
++            L->ws_settle_frames      = (uint16_t)toml_u32_or(ws, "settle_frames", 0);
++            toml_datum_t oso = toml_bool_in(ws, "onscreen_only");
++            L->ws_onscreen_only      = oso.ok ? oso.u.b : false;
+             toml_array_t *em = toml_array_in(ws, "eligible_modes");
+             if (em) {
+                 int n = toml_array_nelem(em);
+@@ -659,10 +672,23 @@ bool game_config_emit_layout(const GameConfig *cfg, const char *output_path) {
+     fprintf(f, " },\n"
+         "    .ws_eligible_mode_count = %d,\n"
+         "    .ws_level_started_addr  = 0x%08Xu,\n"
++        "    .ws_transition_addr     = 0x%08Xu,\n"
++        "    .ws_zero_mode_active_addr = 0x%08Xu,\n"
+         "    .ws_two_player_addr     = 0x%08Xu,\n"
+         "    .ws_redraw_flag_addr    = 0x%08Xu,\n"
++        "    .ws_mode_addr           = 0x%08Xu,\n"
++        "    .ws_onscreen_only       = %d,\n"
++        "    .ws_mode_min            = %u,\n"
++        "    .ws_mode_max            = %u,\n"
++        "    .ws_min_window_rows     = %u,\n"
++        "    .ws_max_empty_pct       = %u,\n"
++        "    .ws_settle_frames       = %u,\n"
+         "};\n", L->ws_eligible_mode_count,
+-        L->ws_level_started_addr, L->ws_two_player_addr, L->ws_redraw_flag_addr);
++        L->ws_level_started_addr, L->ws_transition_addr, L->ws_zero_mode_active_addr,
++        L->ws_two_player_addr, L->ws_redraw_flag_addr,
++        L->ws_mode_addr, L->ws_onscreen_only ? 1 : 0,
++        (unsigned)L->ws_mode_min, (unsigned)L->ws_mode_max, (unsigned)L->ws_min_window_rows,
++        (unsigned)L->ws_max_empty_pct, (unsigned)L->ws_settle_frames);
+ 
+     fclose(f);
+     printf("[GenesisRecomp] Emitted %s\n", output_path);
+diff --git a/recompiler/src/game_config.h b/recompiler/src/game_config.h
+index 12b26b0..0301564 100644
+--- a/recompiler/src/game_config.h
++++ b/recompiler/src/game_config.h
+@@ -171,7 +171,21 @@ typedef struct {
+     uint8_t  ws_eligible_modes[GAMECFG_LEVEL_MODES_MAX]; /* modes that render wide (EXACT match); empty => use level_modes */
+     int      ws_eligible_mode_count;
+     uint32_t ws_level_started_addr; /* byte: require != 0 to widen (0 = gate disabled) */
++    uint32_t ws_transition_addr;    /* byte: require == 0 to widen (0 = gate disabled) */
++    uint32_t ws_zero_mode_active_addr; /* signed word > 0 can widen in mode zero */
+     uint32_t ws_two_player_addr;    /* word: require == 0 to widen (0 = gate disabled) */
++    uint16_t ws_settle_frames;      /* widen only once the mode byte has been eligible for
++                                     * this many consecutive frames (0 = at once) */
++    uint8_t  ws_max_empty_pct;      /* onscreen_only: don't widen after a frame whose margin
++                                     * probe found this percentage of lines empty (0 = off) */
++    uint16_t ws_min_window_rows;    /* onscreen_only: widen only after a frame whose window
++                                     * band (HUD) covered at least this many rows (0 = off) */
++    uint8_t  ws_mode_min, ws_mode_max; /* inclusive eligible range for the mode byte;
++                                     * max 0 = use eligible_modes */
++    bool     ws_onscreen_only;      /* margins show only what the authentic screen has:
++                                     * black beside window rows, on-screen sprites only */
++    uint32_t ws_mode_addr;          /* byte matched against eligible_modes instead of
++                                     * [ram_layout] game_mode_addr (0 = use game_mode_addr) */
+     uint32_t ws_redraw_flag_addr;   /* byte: engine writes 1 when widescreen turns on, to
+                                      * force a full tile redraw filling the margins (0 = off) */
+ } GameRamLayoutCfg;
+diff --git a/runner/app_config.c b/runner/app_config.c
+index 1f3f7f8..16262bc 100644
+--- a/runner/app_config.c
++++ b/runner/app_config.c
+@@ -35,6 +35,15 @@ void app_config_defaults(void)
+     g_app_config.integer_scale    = 0;
+     g_app_config.widescreen       = 0;
+     g_app_config.widescreen_cells = 8;
++    g_app_config.widescreen_adaptive = 0;
++    g_app_config.widescreen_fill = 0;
++#if defined(GENESIS_DEFAULT_VIEW_MODE) && GENESIS_DEFAULT_VIEW_MODE > 0
++    /* Release default for a widescreen-capable game when no settings.ini
++     * exists yet: 1 = fixed 16:9, 2 = Adaptive (fill the window). The
++     * runtime menu's View mode still offers the original 4:3. */
++    g_app_config.widescreen = 1;
++    g_app_config.widescreen_adaptive = GENESIS_DEFAULT_VIEW_MODE == 2;
++#endif
+     g_app_config.custom_widescreen = s_default_custom_widescreen;
+     g_app_config.custom_aspect = s_default_custom_aspect;
+     g_app_config.presentation_rate = 0;
+@@ -147,6 +156,10 @@ int app_config_load(const char *path)
+             else if (!strcmp(key, "integer_scale"))    g_app_config.integer_scale    = atoi(val);
+             else if (!strcmp(key, "widescreen"))       g_app_config.widescreen       = atoi(val);
+             else if (!strcmp(key, "widescreen_cells")) g_app_config.widescreen_cells = atoi(val);
++            else if (!strcmp(key, "widescreen_adaptive")) g_app_config.widescreen_adaptive = atoi(val) != 0;
++            else if (!strcmp(key, "widescreen_fill")) {
++                int f = atoi(val); g_app_config.widescreen_fill = f >= 0 && f <= 2 ? f : 0;
++            }
+             else if (!strcmp(key,"presentation_rate")) {
+                 int rate=atoi(val);
+                 g_app_config.presentation_rate=rate==120 || rate==144 || rate==-1?rate:0;
+@@ -234,6 +247,8 @@ int app_config_save(const char *path)
+     fprintf(f, "integer_scale = %d\n",    g_app_config.integer_scale);
+     fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
+     fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
++    fprintf(f, "widescreen_adaptive = %d\n", g_app_config.widescreen_adaptive);
++    fprintf(f, "widescreen_fill = %d\n", g_app_config.widescreen_fill);
+     fprintf(f, "presentation_rate = %d\n\n", g_app_config.presentation_rate);
+     fprintf(f, "[audio]\n");
+     fprintf(f, "volume = %d\n",           g_app_config.volume);
+diff --git a/runner/app_config.h b/runner/app_config.h
+index 6babc61..d2d8c97 100644
+--- a/runner/app_config.h
++++ b/runner/app_config.h
+@@ -26,6 +26,8 @@ typedef struct AppConfig {
+     int integer_scale;      /* 1 = whole-number output scale, square pixels */
+     int widescreen;         /* 0 = 4:3, 1 = 16:9 (only if the game is ws_capable) */
+     int widescreen_cells;   /* extra 8px cells per side in widescreen */
++    int widescreen_fill;    /* Adaptive, window wider than the game: 0 bars, 1 stretch, 2 zoom */
++    int widescreen_adaptive;/* 1 = widen to the window's live aspect (runtime UI "Adaptive") */
+     /* Opt-in custom scene renderer, independent of the legacy VDP view. */
+     int custom_widescreen;
+     int custom_aspect;      /* 0 adaptive, 1 16:9, 2 21:9, 3 32:9 */
+diff --git a/runner/audio/event_queue.c b/runner/audio/event_queue.c
+index 44819fe..87c5986 100644
+--- a/runner/audio/event_queue.c
++++ b/runner/audio/event_queue.c
+@@ -132,6 +132,27 @@ int audio_event_cosim_hist(uint64_t *out_idx, uint32_t *out_stamp, uint32_t *out
+ }
+ #endif /* GENESIS_COSIM */
+ 
++/* GENESIS_AUDIO_WRITEDUMP stream (diagnostic; NULL unless the variable is set). */
++FILE *audio_writedump_file(void)
++{
++    static FILE *s_wd = NULL; static int s_wd_init = 0;
++    if (!s_wd_init) {
++        s_wd_init = 1;
++        const char *p = getenv("GENESIS_AUDIO_WRITEDUMP");
++        if (p && *p) s_wd = fopen(p, "w");
++    }
++    return s_wd;
++}
++
++/* Bus-control edges (BUSREQ/RESET) in the same stream, stamped on the
++ * 68K master clock, so co-simulation can align Z80 stalls. */
++void audio_writedump_note(const char *tag, uint32_t stamp, unsigned value)
++{
++    extern unsigned long g_snd_frame;
++    FILE *f = audio_writedump_file();
++    if (f) fprintf(f, "f=%lu %s %u mc=%u\n", g_snd_frame, tag, value, (unsigned)stamp);
++}
++
+ void audio_event_push(uint32_t cycle_stamp, uint8_t port, uint8_t value)
+ {
+ #ifdef GENESIS_COSIM
+@@ -159,12 +180,7 @@ void audio_event_push(uint32_t cycle_stamp, uint8_t port, uint8_t value)
+      * actual render (dump_predrc) for a per-window divergence map. No-op unless set. */
+     {
+         extern unsigned long g_snd_frame;
+-        static FILE *s_wd = NULL; static int s_wd_init = 0;
+-        if (!s_wd_init) {
+-            s_wd_init = 1;
+-            const char *p = getenv("GENESIS_AUDIO_WRITEDUMP");
+-            if (p && *p) s_wd = fopen(p, "w");
+-        }
++        FILE *s_wd = audio_writedump_file();
+         if (s_wd) {
+             if (port == AUDIO_PORT_PSG)
+                 fprintf(s_wd, "f=%lu sl=%u PSG $%02X mc=%lu wf=%lu pcz=$%04X\n",
+diff --git a/runner/cmd_server.c b/runner/cmd_server.c
+index 2503230..1c392d4 100644
+--- a/runner/cmd_server.c
++++ b/runner/cmd_server.c
+@@ -67,6 +67,7 @@ int runner_save_state_file(const char *path);
+ int runner_load_state_file(const char *path);
+ int runner_write_screenshot_file(const char *path);
+ int runner_ws_set_user(int on);   /* arm/disarm the widescreen user request */
++int runner_window_set_size(int w, int h, int out[3]); /* resize the window; out = output w,h + canvas w */
+ 
+ extern uint32_t   g_cycle_accumulator;
+ extern uint32_t   g_vblank_threshold;
+@@ -2266,6 +2267,16 @@ static CmdResult dispatch_command(const char *json, uint32_t frame_num)
+         char resp[96];
+         snprintf(resp, sizeof(resp), "{\"id\":%d,\"ok\":true,\"ws_user_on\":%d}", id, now);
+         send_response(resp);
++    } else if (strcmp(cmd, "window_size") == 0) {
++        /* Resize the (windowed) game window like a user drag, to exercise
++         * live-resize presentation. {"w":W,"h":H}; w/h 0 = just report. */
++        int out[3] = {0, 0, 0};
++        if (runner_window_set_size(json_get_int(json, "w", 0), json_get_int(json, "h", 0), out)) {
++            char resp[160];
++            snprintf(resp, sizeof(resp), "{\"id\":%d,\"ok\":true,\"output_w\":%d,\"output_h\":%d,\"canvas_w\":%d}",
++                     id, out[0], out[1], out[2]);
++            send_response(resp);
++        } else send_err(id, "no window");
+     } else if (strcmp(cmd, "get_registers") == 0) {
+         handle_get_registers(id);
+     } else if (strcmp(cmd, "crash_trail") == 0) {
+diff --git a/runner/external/superzazu/z80.c b/runner/external/superzazu/z80.c
+index b2f58f7..c5e2f99 100644
+--- a/runner/external/superzazu/z80.c
++++ b/runner/external/superzazu/z80.c
+@@ -644,6 +644,7 @@ static inline uint16_t displace(
+   return addr;
+ }
+ 
++static inline void accept_interrupts(z80* const z);
+ static inline void process_interrupts(z80* const z) {
+   // "When an EI instruction is executed, any pending interrupt request
+   // is not accepted until after the instruction following EI is executed."
+@@ -655,7 +656,17 @@ static inline void process_interrupts(z80* const z) {
+     }
+     return;
+   }
++  accept_interrupts(z);
++}
++
++// Accept a pending NMI/INT at the current instruction boundary without
++// advancing the EI delay (used when a line is asserted between two
++// instructions rather than after one).
++void z80_accept_interrupts(z80* const z) {
++  if (z->iff_delay == 0) accept_interrupts(z);
++}
+ 
++static inline void accept_interrupts(z80* const z) {
+   if (z->nmi_pending) {
+     z->nmi_pending = 0;
+     z->halted = 0;
+diff --git a/runner/external/superzazu/z80.h b/runner/external/superzazu/z80.h
+index b7f3d6b..058c24c 100644
+--- a/runner/external/superzazu/z80.h
++++ b/runner/external/superzazu/z80.h
+@@ -34,6 +34,7 @@ struct z80 {
+ 
+ void z80_init(z80* const z);
+ void z80_step(z80* const z);
++void z80_accept_interrupts(z80* const z);
+ /* Execute one instruction without consuming IRQ/NMI latches. Apply the
+  * ordinary EI-delay boundary and return whether that boundary was blocked.
+  * A scheduler-owned adapter must honor the result before accepting IRQ. */
+diff --git a/runner/game_layout.h b/runner/game_layout.h
+index f64da7f..0c6d100 100644
+--- a/runner/game_layout.h
++++ b/runner/game_layout.h
+@@ -121,9 +121,18 @@ typedef struct {
+     uint8_t  ws_eligible_modes[GAME_LAYOUT_LEVEL_MODES_MAX]; /* EXACT game-mode match (no masking) */
+     int      ws_eligible_mode_count;
+     uint32_t ws_level_started_addr; /* byte: require != 0 to widen (0 = gate disabled) */
++    uint32_t ws_transition_addr;    /* byte: require == 0 to widen (0 = gate disabled) */
++    uint32_t ws_zero_mode_active_addr; /* signed word > 0 can widen in mode zero */
+     uint32_t ws_two_player_addr;    /* word: require == 0 to widen (0 = gate disabled) */
+     uint32_t ws_redraw_flag_addr;   /* byte: engine writes 1 on widescreen-on edge to
+                                      * force a full margin-filling tile redraw (0 = off) */
++    uint32_t ws_mode_addr;          /* byte matched against ws_eligible_modes instead of
++                                     * game_mode_addr (0 = use game_mode_addr) */
++    uint8_t  ws_onscreen_only;      /* gvdp_set_ws_onscreen_only policy */
++    uint8_t  ws_mode_min, ws_mode_max; /* inclusive eligible mode range (max 0 = list) */
++    uint16_t ws_min_window_rows;    /* widen only after a frame with this many HUD rows */
++    uint8_t  ws_max_empty_pct;      /* don't widen after a frame with this % of empty margins */
++    uint16_t ws_settle_frames;      /* consecutive eligible-mode frames before widening */
+ } GameRamLayout;
+ 
+ /* Defined in <prefix>_layout.c (auto-generated from game.toml). */
+diff --git a/runner/game_spec.h b/runner/game_spec.h
+index 40fffe7..7d6df47 100644
+--- a/runner/game_spec.h
++++ b/runner/game_spec.h
+@@ -50,6 +50,9 @@ typedef struct GameSpec {
+      * enabled key): NULL or "off" keeps the renderer opt-in; "fit", "16:9",
+      * "21:9" or "32:9" enables it. A saved choice, including off, still wins. */
+     const char *video_default;
++    /* Allow an extra zero-mode scene through the widescreen mode gate.
++     * The raster and transition checks still apply. */
++    int (*ws_zero_mode_scene_active)(void);
+     unsigned logical_players;       /* 0 = native two ports; host input/UI capacity */
+     void (*load_settings)(const char *settings_path);
+     /* Game-owned additive features may compose with the common video provider. */
+@@ -306,6 +309,13 @@ typedef struct GameSpec {
+      * launch is then refused. NULL = nothing to adopt. */
+     int       (*netplay_config_adopt)(const char *line);
+ 
++    /* Optional SHA-1 allowlist (40 lowercase hex digits each) for the raw
++     * ROM. When set, the launcher's cartridge gate and the CLI/headless load
++     * path both refuse any image whose SHA-1 is not listed, in addition to
++     * the CRC32/size checks above. NULL+0 = no SHA-1 check. */
++    const char *const *known_rom_sha1;
++    size_t      num_known_rom_sha1;
++
+     /* Verified-clean native overrides. Native builds typically run
+      * with size=0 (everything stays as recompiled C); oracle builds
+      * use this to swap interpreter execution for native execution
+diff --git a/runner/glue.c b/runner/glue.c
+index 4eee55c..7d7ca72 100644
+--- a/runner/glue.c
++++ b/runner/glue.c
+@@ -759,8 +759,178 @@ static int     s_game_yielded_break = 0;
+ /* Called from DoCycles (inside Iterate). Runs game code for a chunk. */
+ static cc_u32f s_chunk_cycles = 0;  /* budget for current chunk */
+ 
++/* Master clocks since the beginning of this cold-boot reference frame.
++ * Reset release is at scanline 159 of the initial 192-line mode. The
++ * 68000 begins dispatch after 40 reset cycles on its /7 divider. */
++static uint64_t tf4_raster_master;
++static uint64_t tf4_cpu_master = (((262u-192u+159u)*3420u+1004u)/7u+40u)*7u;
++static uint64_t tf4_refresh_at=((((262u-192u+159u)*3420u+1004u)/7u+40u)/128u+1u)*128u*7u;
++void tf4_dma_master(unsigned clocks) { tf4_cpu_master += clocks; }
++uint64_t tf4_master_now(void) { return tf4_cpu_master; }
++unsigned tf4_beam_master(void) { return (unsigned)(tf4_cpu_master % 3420u); }
++/* Timing of the 68000's unsigned restoring divide. Bit 31 is the
++ * carry-out of the partial remainder on the next shift. */
++void tf4_divu_timing(uint32_t dividend,uint16_t divisor) {
++    unsigned clocks=10;
++    if(divisor && (dividend>>16)<divisor) {
++        uint32_t threshold=(uint32_t)divisor<<16;
++        clocks=76;
++        for(unsigned bit=0;bit<15;++bit) {
++            int carry=(int)(dividend>>31);
++            dividend<<=1;
++            int subtract=carry || dividend>=threshold;
++            if(!carry) clocks+=subtract ? 2u : 4u;
++            if(subtract) dividend-=threshold;
++        }
++        if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++    }
++    g_cycle_accumulator+=clocks;
++    g_audio_cycle_counter+=clocks;
++}
++/* Timing of the 68000's signed divide, as the reference core models it
++ * (div68kCycleAccurate): sign corrections plus 2 cycles per clear bit in
++ * the upper 15 bits of the absolute quotient. */
++void tf4_divs_timing(int32_t dividend,int16_t divisor) {
++    unsigned clocks=12;
++    if(dividend<0) clocks+=2;
++    uint32_t adst=dividend<0?0u-(uint32_t)dividend:(uint32_t)dividend;
++    uint32_t asrc=divisor<0?(uint32_t)(-(int32_t)divisor):(uint32_t)divisor;
++    if((adst>>16)<asrc) {
++        uint32_t quotient=adst/asrc;
++        clocks+=110;
++        if(divisor>=0) { if(dividend>=0) clocks-=2; else clocks+=2; }
++        for(unsigned bit=0;bit<15;++bit) { quotient>>=1; if(!(quotient&1u)) clocks+=2; }
++    } else clocks+=4;
++    if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++    g_cycle_accumulator+=clocks;
++    g_audio_cycle_counter+=clocks;
++}
++/* A register-count shift's internal cycles defer a refresh stall they
++ * cross, as the reference core models it. */
++void tf4_skip_refresh(unsigned clocks) {
++    if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++}
++static uint32_t tf4_last_stamp;
++static int tf4_clock_started;
++static int tf4_pacing;
++
++static uint64_t tf4_vint_at,tf4_hint_at;
++static unsigned tf4_irq_depth;
++static uint32_t tf4_current_pc;
++static unsigned tf4_last_sr_write_charge;
++void tf4_queue_irq(int level, unsigned offset)
++{
++    uint64_t *when=level==6?&tf4_vint_at:&tf4_hint_at;
++    if (!*when) *when=tf4_raster_master+offset;
++}
++
++static int tf4_take_irq(unsigned pc)
++{
++    unsigned mask=(g_cpu.SR>>8)&7, level=0;
++    if (tf4_vint_at && (g_machine.vdp.reg[1]&0x20u) && tf4_cpu_master>=tf4_vint_at && mask<6) level=6;
++    else if (tf4_hint_at && (g_machine.vdp.reg[0]&0x10u) && tf4_cpu_master>=tf4_hint_at && mask<4) level=4;
++    if(!level || tf4_irq_depth) return 0;
++    if(level==6){tf4_vint_at=0;g_machine.vdp.vint_pending=0;}else tf4_hint_at=0;
++    unsigned sr=g_cpu.SR, old_rte=g_rte_pending, old_split=recomp_interrupt_context_enter();
++    g_cpu.A[7]-=6;
++    native_interrupt_frame_write(g_ram,g_cpu.A[7],sr,pc);
++    g_cpu.SR=(uint16_t)((sr&~0x8700u)|0x2000u|(level<<8));
++    unsigned arrival=(unsigned)(tf4_cpu_master%(3420u*262u));
++    unsigned phase=(arrival/7u+10u-(tf4_last_sr_write_charge%10u))%10u;
++    tf4_last_sr_write_charge=0;
++    tf4_cpu_master+=(50u+(10u-phase)%10u)*7u;
++    g_rte_pending=0;
++    ++tf4_irq_depth;
++    if(level==6)g_game_spec.call_vblank();else g_game_spec.call_hblank();
++    /* Charge the RTE itself before the interrupted instruction resumes. */
++    if(g_audio_cycle_counter>=tf4_last_stamp)
++        tf4_cpu_master+=(uint64_t)(g_audio_cycle_counter-tf4_last_stamp)*7u;
++    tf4_last_stamp=g_audio_cycle_counter;
++    --tf4_irq_depth;
++    if(g_cpu.PC!=(pc&0xffffffu)) {
++        fprintf(stderr,"IRQ return PC mismatch %06x versus %06x\n",g_cpu.PC,pc);
++        abort();
++    }
++    g_rte_pending=old_rte;recomp_interrupt_context_leave(old_split);
++    tf4_current_pc=pc;
++    return 1;
++}
++
++void tf4_stop_wait(void)
++{
++    uint32_t pc=tf4_current_pc+4u;
++    tf4_cpu_master+=7ull*(g_audio_cycle_counter-tf4_last_stamp);
++    tf4_last_stamp=g_audio_cycle_counter;
++    while (!tf4_take_irq(pc)) {
++        if(tf4_vint_at && (g_machine.vdp.reg[1]&0x20u) && tf4_vint_at<tf4_raster_master && ((g_cpu.SR>>8)&7)<6) {
++            if(tf4_cpu_master<tf4_vint_at)tf4_cpu_master=tf4_vint_at;
++        } else {
++            tf4_cpu_master=tf4_raster_master;
++            s_watchdog_counter=0;
++            tf4_pacing=1;yield_to_main(GLUE_YIELD_IRQPOLL);tf4_pacing=0;
++            tf4_last_stamp=g_audio_cycle_counter;
++        }
++    }
++}
++static unsigned tf4_access_cost;
++unsigned tf4_read_strobe(void){ return tf4_access_cost*7u; }
++/* Diagnostic per-instruction 68K trace: TF4_68K_TRACE=<path> for wall frames
++ * TF4_68K_FROM..TF4_68K_TO, stamped on the 68K master clock. */
++static void tf4_trace_68k(unsigned pc)
++{
++    static FILE *fp; static int init; static unsigned long from, to;
++    if (!init) {
++        const char *p = getenv("TF4_68K_TRACE"); init = 1;
++        if (p && *p) {
++            fp = fopen(p, "w");
++            from = strtoul(getenv("TF4_68K_FROM") ? getenv("TF4_68K_FROM") : "0", NULL, 10);
++            to = strtoul(getenv("TF4_68K_TO") ? getenv("TF4_68K_TO") : "0", NULL, 10);
++        }
++    }
++    extern unsigned long g_snd_frame;
++    if (!fp || g_snd_frame < from || g_snd_frame > to) return;
++    fprintf(fp, "%lu %u %06X\n", g_snd_frame, (unsigned)(tf4_cpu_master % (3420u*262u)), pc);
++}
++void tf4_instruction_boundary(unsigned pc,unsigned internal_clocks,unsigned cost)
++{
++    if (!s_interleave_active || s_in_vblank_service) return;
++    unsigned now = g_audio_cycle_counter;
++    if (tf4_clock_started && now >= tf4_last_stamp)
++        tf4_cpu_master += 7ull*(now-tf4_last_stamp);
++    tf4_clock_started = 1;
++    tf4_last_stamp = now;
++    /* An interrupt still pending when a handler's RTE drops the mask is taken
++     * straight away, before the interrupted instruction runs; the raster is
++     * brought up to the CPU first so a line that began during the RTE has
++     * raised its interrupt. */
++    do {
++        while (tf4_cpu_master >= tf4_raster_master) {
++            tf4_pacing = 1;
++            /* A real cooperative yield: restart the bus watchdog's window, as
++             * the cycle-budget path does, or normal traffic accumulates over
++             * thousands of frames into a false hang report. */
++            s_watchdog_counter = 0;
++            yield_to_main(GLUE_YIELD_BUDGET);
++            tf4_pacing = 0;
++            tf4_last_stamp = g_audio_cycle_counter;
++        }
++        tf4_current_pc=pc;
++        g_cpu.PC=pc;
++    } while (tf4_take_irq(pc));
++    tf4_access_cost=cost;
++    tf4_last_sr_write_charge=0;
++    if (tf4_cpu_master >= tf4_refresh_at) {
++        tf4_refresh_at = tf4_cpu_master + 128u*7u;
++        tf4_cpu_master += 2u*7u;
++    }
++    if (internal_clocks && tf4_cpu_master+7ull*internal_clocks>=tf4_refresh_at) tf4_refresh_at+=128u*7u;
++    tf4_trace_68k(pc);
++}
+ void glue_run_game_chunk(uint32_t cycles)
+ {
++    tf4_raster_master += 3420u;
++    if (tf4_raster_master <= tf4_cpu_master && !tf4_pacing) return;
++
+     /* Existing adapters qualify their first CPU yield while held. An adapter
+      * with a completed-raster contract must instead keep doing native work. */
+     if (s_state_parked && !g_game_spec.state_boundary_at_frame_end) return;
+@@ -830,6 +1000,9 @@ void glue_run_game_chunk(uint32_t cycles)
+ uint64_t g_chunk_yield_count = 0;
+ static void check_cycle_budget(void)
+ {
++    /* Main-fiber budgets are enforced at instruction boundaries. */
++    if (tf4_clock_started && !s_in_vblank_service && !s_irq_in_progress) return;
++
+     if (s_interleave_active && !s_in_vblank_service) {
+         uint32_t now = g_audio_cycle_counter;
+         if (s_main_cpu_divisor > 1 && !s_irq_in_progress && now > s_budget_cyc_seen) {
+@@ -876,6 +1049,10 @@ static void check_cycle_budget(void)
+  * the V-int at all. */
+ void glue_sr_written(void)
+ {
++    if (tf4_current_pc < 0x100000u) {
++        uint16_t op=glue_peek16(tf4_current_pc);
++        if(op==0x46fcu) tf4_last_sr_write_charge=16;
++    }
+     if (s_interleave_active && !s_in_vblank_service && latched_vint_unmasked()) {
+         s_watchdog_counter = 0;
+         yield_to_main(GLUE_YIELD_IRQPOLL);
+@@ -950,6 +1127,8 @@ static int interleave_irq_on(void) {
+  * write stamps at the raster cursor of delivery, advancing per-instruction
+  * from there, exactly like hardware. */
+ uint32_t g_68k_stamp_rebase = 0;
++/* Set by generated code around CLR's discarded operand read. */
++int g_m68k_dummy_read = 0;
+ extern uint32_t machine_z80_stamp(void);   /* raster cursor, master cycles */
+ 
+ static void own_deliver_vint(GVDP *vdp)
+@@ -1384,6 +1563,7 @@ void glue_yield_for_vblank(void)
+  * frame. True WaitForVint sites still use glue_yield_for_vblank(). */
+ void glue_yield_for_interrupt_poll(void)
+ {
++    if(tf4_clock_started)return;
+     if (s_in_vblank_service || !s_main_fiber)
+         return;
+ 
+@@ -1806,6 +1986,7 @@ static int      s_spin_count = 0;
+ 
+ static inline void spin_check(uint32_t byte_addr, int is_write)
+ {
++    if(tf4_clock_started) return; /* Each instruction already waits at its raster deadline. */
+     if (is_write || s_in_vblank_service) {
+         s_spin_addr  = 0;
+         s_spin_count = 0;
+@@ -1849,7 +2030,11 @@ static inline int z80_domain_addr(uint32_t a)
+ }
+ static inline void z80_sync_for_68k_access(uint32_t a, unsigned bytes)
+ {
+-    if (!s_in_vblank_service) return;
++    if (!s_in_vblank_service) {
++        if (z80_domain_addr(a) || (bytes > 2 && z80_domain_addr(a + 2u)))
++            machine_z80_sync_to((uint32_t)(tf4_cpu_master % (3420u*262u)));
++        return;
++    }
+     if (z80_domain_addr(a) || (bytes > 2 && z80_domain_addr(a + 2u)))
+         machine_z80_sync_to(g_audio_cycle_counter * 7u + g_68k_stamp_rebase);
+ }
+@@ -1918,6 +2103,7 @@ static int z80_no_progress_bound(uint32_t addr)
+ 
+ uint16_t m68k_read16(uint32_t byte_addr)
+ {
++    if ((byte_addr & 0xff0000u)==0xa00000u && !g_m68k_dummy_read) tf4_cpu_master+=7u;
+     byte_addr &= 0xFFFFFFu;
+     watchdog_check(byte_addr, 0, 0);
+     bus_ring_push(byte_addr, 1);
+@@ -1947,6 +2133,7 @@ static uint32_t s_z80poll_last_addr = 0;
+ static int      s_z80poll_streak    = 0;
+ uint8_t m68k_read8(uint32_t byte_addr)
+ {
++    if ((byte_addr & 0xff0000u)==0xa00000u && !g_m68k_dummy_read) tf4_cpu_master+=7u;
+     byte_addr &= 0xFFFFFFu;
+     watchdog_check(byte_addr, 0, 0);
+     bus_ring_push(byte_addr, 0);
+@@ -2045,8 +2232,23 @@ uint32_t m68k_read32(uint32_t byte_addr)
+     return ((uint32_t)hi << 16) | (uint32_t)lo;
+ }
+ 
++/* Diagnostic: log decrementing work-RAM word writes (TF4_DEC_LOG=<path>,
++ * TF4_DEC_FROM/TO wall frames) with the writing instruction's PC. */
++static void tf4_dec_log(uint32_t a, uint16_t val)
++{
++    static FILE *fp; static int init; static unsigned long from, to;
++    if (!init) { const char *p=getenv("TF4_DEC_LOG"); init=1;
++        if (p&&*p) { fp=fopen(p,"w"); from=strtoul(getenv("TF4_DEC_FROM")?getenv("TF4_DEC_FROM"):"0",0,10); to=strtoul(getenv("TF4_DEC_TO")?getenv("TF4_DEC_TO"):"0",0,10);} }
++    extern unsigned long g_snd_frame;
++    if (!fp || g_snd_frame<from || g_snd_frame>to) return;
++    a&=0xFFFFFFu; if (a<0xFF8000u || a>=0xFFA000u) return;
++    uint16_t old=(uint16_t)(g_ram[a&0xFFFFu]<<8|g_ram[(a+1)&0xFFFFu]);
++    if (val<old && old-val<=0x400) fprintf(fp,"%lu %06x %06x %u %u\n",g_snd_frame,tf4_current_pc,a,old,val);
++}
+ void m68k_write16(uint32_t byte_addr, uint16_t val)
+ {
++    tf4_dec_log(byte_addr,val);
++    if ((byte_addr & 0xff0000u)==0xa00000u) tf4_cpu_master+=7u;
+     byte_addr &= 0xFFFFFFu;
+     watchdog_check(byte_addr, 1, val);
+     bus_ring_push(byte_addr, 4);
+@@ -2066,6 +2268,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
+ 
+ void m68k_write8(uint32_t byte_addr, uint8_t val)
+ {
++    if ((byte_addr & 0xff0000u)==0xa00000u) tf4_cpu_master+=7u;
+     byte_addr &= 0xFFFFFFu;
+     watchdog_check(byte_addr, 1, val);
+     bus_ring_push(byte_addr, 3);
+diff --git a/runner/include/genesis_runtime.h b/runner/include/genesis_runtime.h
+index ba1174a..a3324ed 100644
+--- a/runner/include/genesis_runtime.h
++++ b/runner/include/genesis_runtime.h
+@@ -234,6 +234,8 @@ void glue_check_vblank(void);
+  * register writes onto the cycle-stamped event queue consumed by the
+  * audio mixer (runner/audio/). Defined in runner/glue.c. */
+ extern uint32_t g_audio_cycle_counter;
++/* Nonzero while generated code performs CLR's discarded operand read. */
++extern int g_m68k_dummy_read;
+ 
+ #include "native_register_budget.h"
+ static inline int genesis_native_register_span_ready(unsigned cycles,unsigned count)
+diff --git a/runner/main.c b/runner/main.c
+index 66fe8df..1d3a614 100644
+--- a/runner/main.c
++++ b/runner/main.c
+@@ -200,6 +200,35 @@ const char *exe_relative(const char *filename)
+     return buf;
+ }
+ 
++/* Test hook: GENESIS_TEST_KEYS="frame:key,frame:key,..." pushes a key press
++ * and release into SDL's queue at the start of that frame, through the same
++ * handling as a physical keypress (for scripted menu tests that cannot use
++ * a real keyboard, such as on a locked or headless machine). Keys: esc,
++ * return, up, down, left, right, f11, tab. */
++static void test_keys_push(uint32_t frame)
++{
++    static const char *spec; static int init;
++    if (!init) { init = 1; spec = getenv("GENESIS_TEST_KEYS"); }
++    if (!spec || !*spec) return;
++    for (const char *p = spec; p && *p; ) {
++        char name[16] = ""; unsigned f = 0;
++        if (sscanf(p, "%u:%15[a-z0-9]", &f, name) == 2 && f == frame) {
++            SDL_Keycode k = !strcmp(name, "esc") ? SDLK_ESCAPE : !strcmp(name, "return") ? SDLK_RETURN :
++                            !strcmp(name, "up") ? SDLK_UP : !strcmp(name, "down") ? SDLK_DOWN :
++                            !strcmp(name, "left") ? SDLK_LEFT : !strcmp(name, "right") ? SDLK_RIGHT :
++                            !strcmp(name, "f11") ? SDLK_F11 : !strcmp(name, "tab") ? SDLK_TAB : SDLK_UNKNOWN;
++            if (k != SDLK_UNKNOWN) {
++                SDL_Event e; memset(&e, 0, sizeof e);
++                e.type = SDL_KEYDOWN; e.key.state = SDL_PRESSED;
++                e.key.keysym.sym = k; e.key.keysym.scancode = SDL_GetScancodeFromKey(k);
++                SDL_PushEvent(&e);
++                e.type = SDL_KEYUP; e.key.state = SDL_RELEASED; SDL_PushEvent(&e);
++            }
++        }
++        p = strchr(p, ','); if (p) ++p;
++    }
++}
++
+ #ifdef __ANDROID__
+ /* The app files dir also holds savestates and RAM dumps with ROM-ish
+  * extensions (native_save_N.bin, ramdump_native.bin) â€” a bare extension
+@@ -359,6 +388,8 @@ int runner_save_state_file(const char *path);
+ int runner_load_state_file(const char *path);
+ static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
+ static const RecompRuntimeUiItem s_presentation_item={"video.presentation_rate","Mods","High refresh rate","Smooth camera and actors between original ticks; one tick of visual latency. Game and audio speed stay unchanged.",RECOMP_RUNTIME_UI_CHOICE,0,3,1,s_presentation_rates,4};
++static const char *const s_fill_labels[]={"Off (bars)","Stretch","Zoom"};
++static const RecompRuntimeUiItem s_fill_item={"video.widescreen_fill","Display","Fill window","Extra width: bars, stretch, or zoom.",RECOMP_RUNTIME_UI_CHOICE,0,2,1,s_fill_labels,3};
+ static const RecompRuntimeUiItem s_audio_filter_item={"audio.bypass_filter","Audio","Unfiltered audio","Bypass native hardware low-pass filters. A separate enhanced FM path retains its own sound.",RECOMP_RUNTIME_UI_BOOL,0,1,1};
+ static const char *const s_mod_aspects[]={"Adaptive","16:9","21:9","32:9 (experimental)"};
+ static const int s_hd_scales[]={1,2,4,8,16,32,64};
+@@ -386,6 +417,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
+     else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
+     else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
+     else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
++    else if (!strcmp(i->key,"video.widescreen_fill")) *out=g_app_config.widescreen_fill;
+     else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
+     else if (!strcmp(i->key,"video.internal_resolution")) {
+         *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
+@@ -399,6 +431,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+         g_app_config.internal_scale=s_hd_scales[v];return 1;
+     }
+     if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; s_quickstate_slot=v; return 1; }
++    if (!strcmp(i->key,"video.widescreen_fill")) { if (v<0 || v>2) return 0; g_app_config.widescreen_fill=v; return 1; }
+     if(!strcmp(i->key,"audio.bypass_filter")) {
+         g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
+     }
+@@ -429,6 +462,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+         if (genesis_netplay_active()) return 0;
+ #endif
+         c->view_mode = v; s_ws_user_on = v != RECOMP_RUNTIME_UI_VIEW_NATIVE;
++        g_app_config.widescreen = s_ws_user_on;
++        g_app_config.widescreen_adaptive = v == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
+         if (game_video_has_viewport(g_game_spec.video))
+             g_game_spec.video->configure(v == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE ? "fit" : "off");
+         if (v == RECOMP_RUNTIME_UI_VIEW_FIXED_16_9) s_ws_user_cells = 8;
+@@ -512,12 +547,39 @@ int runner_ws_set_user(int on)
+     return s_ws_user_on;
+ }
+ 
++static int s_screen_width;   /* defined below with the frame geometry */
++/* TCP debug hook (`window_size`): resize the windowed game window as a user
++ * drag would, then report the renderer output size and the frame width the
++ * VDP last emitted. Main thread (the command server is polled per frame). */
++int runner_window_set_size(int w, int h, int out[3])
++{
++    SDL_Window *window = s_video_renderer ? SDL_RenderGetWindow(s_video_renderer) : NULL;
++    if (!window) return 0;
++    if (w > 0 && h > 0 && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN))
++        SDL_SetWindowSize(window, w, h);
++    SDL_GetRendererOutputSize(s_video_renderer, &out[0], &out[1]);
++    out[2] = s_screen_width;
++    return 1;
++}
++
+ /* Widescreen window/output geometry (valid after widescreen_setup()). */
+ #define WS_ASPECT_W 16
+ #define WS_ASPECT_H 9
+ /* True while the 16:9 presentation is active: user asked for it AND the game
+  * supports widescreen content. */
+ static int ws_armed(void) { return !s_video_frame.viewport && s_ws_user_on && g_game_layout.ws_capable; }
++static int ws_adaptive(void)
++{
++#if RECOMP_LAUNCHER
++    return !g_game_spec.video && s_runtime_ui.view_mode == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
++#else
++    return 0;
++#endif
++}
++/* Fill window (Adaptive only): what to do with window width the game cannot
++ * fill. 0 bars, 1 stretch sideways, 2 zoom (crop top and bottom). */
++static int s_ws_last_hud_rows;   /* top window band (HUD) rows, last frame */
++static int ws_fill_mode(void) { return ws_armed() && ws_adaptive() ? g_app_config.widescreen_fill : 0; }
+ /* Width (px) of the fixed widescreen output canvas the VDP emits every frame. */
+ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
+ /* Height (px) that makes that canvas width a true 16:9 frame. The canvas is
+@@ -525,6 +587,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
+  * 224-line image into this height to fill the 16:9 window edge-to-edge â€”
+  * gameplay full-bleed, menus pillarboxed inside it (see gvdp pillarbox). */
+ static int ws_canvas_h(void) { return ws_canvas_w() * WS_ASPECT_H / WS_ASPECT_W; }
++/* Adaptive view (launcher builds): the canvas width follows the window's live
++ * aspect each frame, so present it at its own aspect (canvas_w x 224) and let
++ * SDL letterbox only what the capped canvas cannot fill. */
++static int ws_adaptive(void);
+ 
+ /* Expanded palette: 192 entries (64 CRAM Ã— 3 brightness levels).
+  * colour_updated_cb converts each entry from Genesis format to ARGB8888. */
+@@ -589,6 +655,44 @@ static int display_logical_width(void)
+     return s_screen_width == 256 ? 320 : s_screen_width;
+ }
+ 
++/* Draw the frame. With Fill window set (Adaptive, window wider than the
++ * picture) the logical size equals the output, and the picture is placed in
++ * output pixels: stretched sideways, or zoomed to the width with the
++ * playfield cropped top and bottom and the HUD band kept at the top. */
++static void present_frame(SDL_Renderer *renderer, SDL_Texture *tex, const SDL_Rect *src)
++{
++    int mode = ws_fill_mode(), ow = 0, oh = 0;
++    if (mode) SDL_GetRendererOutputSize(renderer, &ow, &oh);
++    if (!mode || ow <= 0 || oh <= 0 || src->w <= 0 || src->h <= 0) {
++        SDL_RenderCopy(renderer, tex, src, NULL); return;
++    }
++    double fit = (double)oh / src->h;                      /* height-fit scale */
++    if (src->w * fit >= ow) {                               /* not wider: letterbox */
++        double s = (double)ow / src->w; int dh = (int)(src->h * s + 0.5);
++        SDL_Rect d = {0, (oh - dh) / 2, ow, dh}; SDL_RenderCopy(renderer, tex, src, &d); return;
++    }
++    if (mode == 1) {                                        /* stretch sideways */
++        SDL_Rect d = {0, 0, ow, oh}; SDL_RenderCopy(renderer, tex, src, &d); return;
++    }
++    double s = (double)ow / src->w;                         /* zoom to the width */
++    int hud = s_ws_last_hud_rows > 0 && s_ws_last_hud_rows <= 64 ? s_ws_last_hud_rows : 0;
++    int hud_px = (int)(hud * s + 0.5);
++    int rest_px = oh - hud_px;
++    int rest_lines = (int)(rest_px / s + 0.5);
++    int play = src->h - hud;
++    if (hud && rest_lines > 0 && rest_lines < play) {
++        SDL_Rect sh = {src->x, src->y, src->w, hud}, dh = {0, 0, ow, hud_px};
++        SDL_RenderCopy(renderer, tex, &sh, &dh);
++        SDL_Rect sp = {src->x, src->y + hud + (play - rest_lines) / 2, src->w, rest_lines};
++        SDL_Rect dp = {0, hud_px, ow, rest_px};
++        SDL_RenderCopy(renderer, tex, &sp, &dp);
++    } else {
++        int lines = (int)(oh / s + 0.5); if (lines > src->h) lines = src->h;
++        SDL_Rect sc = {src->x, src->y + (src->h - lines) / 2, src->w, lines}, d = {0, 0, ow, oh};
++        SDL_RenderCopy(renderer, tex, &sc, &d);
++    }
++}
++
+ static void update_render_logical_size(SDL_Renderer *renderer)
+ {
+     static SDL_Renderer *s_last_renderer = NULL;
+@@ -603,7 +707,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+      * so the content fills the 16:9 window with no SDL letterbox. The authentic
+      * 224-line frame scales into the 16:9 height; gameplay is full-bleed and
+      * non-gameplay screens carry their pillarbox bars within the canvas. */
+-    if (ws_armed()) {
++    if (ws_fill_mode()) {
++        /* present_frame places the picture in output pixels itself. */
++        SDL_GetRendererOutputSize(renderer, &w, &h);
++        if (w <= 0 || h <= 0) { w = ws_canvas_w(); h = display_logical_height(); }
++    } else if (ws_armed() && ws_adaptive()) {
++        w = ws_canvas_w();
++        h = display_logical_height();
++    } else if (ws_armed()) {
+         w = ws_canvas_w();
+         /* Integer scale keeps the 224 lines unstretched (square pixels). */
+         h = g_app_config.integer_scale ? display_logical_height() : ws_canvas_h();
+@@ -614,8 +725,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+ 
+     /* The custom renderer sizes its canvas from the window, so it keeps the
+      * fractional fill. */
+-    int integer = g_app_config.integer_scale && !s_video_frame.viewport;
+-    if (renderer != s_last_renderer || w != s_last_w || h != s_last_h || integer != s_last_integer) {
++    int integer = g_app_config.integer_scale && !s_video_frame.viewport && !ws_fill_mode();
++    /* Compare against the renderer too: frame capture resets the logical
++     * size to read physical pixels, behind this cache's back. */
++    int cur_w = 0, cur_h = 0;
++    SDL_RenderGetLogicalSize(renderer, &cur_w, &cur_h);
++    if (renderer != s_last_renderer || w != s_last_w || h != s_last_h || integer != s_last_integer ||
++        cur_w != w || cur_h != h) {
+         /* SDL never scales below 1x, so a window smaller than the frame
+          * would crop it; integer mode keeps the window at least 1x. */
+         SDL_Window *window = SDL_RenderGetWindow(renderer);
+@@ -880,23 +996,60 @@ static void widescreen_update_for_frame(void)
+         /* Eligible-mode gate: EXACT game-mode match (NO masking). Prefer the
+          * [widescreen] eligible_modes list, else the gameplay level_modes. */
+         int eligible = 1;
+-        if (g_game_layout.game_mode_addr) {
++        uint32_t mode_addr = g_game_layout.ws_mode_addr ? g_game_layout.ws_mode_addr
++                                                        : g_game_layout.game_mode_addr;
++        if (mode_addr && g_game_layout.ws_mode_max) {
++            uint8_t mode = glue_peek8(mode_addr);
++            eligible = mode >= g_game_layout.ws_mode_min && mode <= g_game_layout.ws_mode_max;
++            if (mode == 0 &&
++                ((g_game_layout.ws_zero_mode_active_addr &&
++                  (int16_t)glue_peek16(g_game_layout.ws_zero_mode_active_addr) > 0) ||
++                 (g_game_spec.ws_zero_mode_scene_active &&
++                  g_game_spec.ws_zero_mode_scene_active())))
++                eligible = 1;
++            /* Settle: a scene change (mode out of range) restarts the count,
++             * so a stage's intro screen keeps the original width. */
++            static unsigned s_ws_settled;
++            s_ws_settled = eligible ? (s_ws_settled < 65535u ? s_ws_settled + 1u : s_ws_settled) : 0u;
++            if (eligible && s_ws_settled < g_game_layout.ws_settle_frames) eligible = 0;
++        } else if (mode_addr) {
+             const uint8_t *modes = g_game_layout.ws_eligible_mode_count
+                 ? g_game_layout.ws_eligible_modes : g_game_layout.level_modes;
+             int n = g_game_layout.ws_eligible_mode_count
+                 ? g_game_layout.ws_eligible_mode_count : g_game_layout.level_mode_count;
+             if (n > 0) {
+-                uint8_t mode = glue_peek8(g_game_layout.game_mode_addr);
++                uint8_t mode = glue_peek8(mode_addr);
+                 eligible = 0;
+                 for (int i = 0; i < n; i++)
+                     if (modes[i] == mode) { eligible = 1; break; }
+             }
+         }
++        /* onscreen_only games may require their HUD (a window band) on the
++         * previous frame: screens without it (an ending, a score tally) were
++         * drawn for the original width only. */
++        {
++            unsigned hud_rows = gvdp_ws_take_window_rows(), empty = 0, probed = 0;
++            s_ws_last_hud_rows = (int)hud_rows;
++            gvdp_ws_take_probe(&empty, &probed);
++            if (eligible && g_game_layout.ws_onscreen_only && g_game_layout.ws_min_window_rows &&
++                hud_rows < g_game_layout.ws_min_window_rows)
++                eligible = 0;
++            /* ...and a scene the game drew for 320 pixels only (its margins
++             * mostly empty, as in a boss room) stays at the original width. */
++            if (eligible && g_game_layout.ws_onscreen_only && g_game_layout.ws_max_empty_pct && probed &&
++                empty * 100u >= probed * g_game_layout.ws_max_empty_pct)
++                eligible = 0;
++        }
+         /* Require the level to have actually started (excludes the title card /
+          * act transitions that share the gameplay game-mode). */
+         if (eligible && g_game_layout.ws_level_started_addr &&
+             glue_peek8(g_game_layout.ws_level_started_addr) == 0)
+             eligible = 0;
++        /* During a stage transition the HUD and old side tiles may both
++         * still be present while the game shows a centered intermission. */
++        if (eligible && g_game_layout.ws_transition_addr &&
++            glue_peek8(g_game_layout.ws_transition_addr) != 0)
++            eligible = 0;
+         /* Never widen 2-player split-screen. */
+         if (eligible && g_game_layout.ws_two_player_addr &&
+             glue_peek16(g_game_layout.ws_two_player_addr) != 0)
+@@ -906,6 +1059,7 @@ static void widescreen_update_for_frame(void)
+     }
+ 
+     gvdp_set_ws_extra(extra_px);
++    gvdp_set_ws_onscreen_only(g_game_layout.ws_onscreen_only);
+     gvdp_set_bgdiag(s_ws_bgdiag_on);
+ 
+     /* Arm the fixed 16:9 output canvas: while widescreen is on for a capable
+@@ -1242,6 +1396,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
+     return ~genesis_state_crc32_update(UINT32_MAX, data, len);
+ }
+ 
++/* SHA-1 (FIPS 180-4) of the raw ROM as 40 lowercase hex digits, for the
++ * optional g_game_spec.known_rom_sha1 gate. Identity only, not security. */
++static void rom_sha1_hex(const uint8_t *data, size_t len, char out[41])
++{
++    uint32_t h[5] = {0x67452301u,0xEFCDAB89u,0x98BADCFEu,0x10325476u,0xC3D2E1F0u};
++    uint64_t bits = (uint64_t)len * 8u;
++    size_t total = ((len + 8) / 64 + 1) * 64;
++    for (size_t off = 0; off < total; off += 64) {
++        uint8_t blk[64];
++        for (int i = 0; i < 64; ++i) {
++            size_t p = off + (size_t)i;
++            blk[i] = p < len ? data[p] : p == len ? 0x80 : 0;
++        }
++        if (off + 64 == total)
++            for (int i = 0; i < 8; ++i) blk[56 + i] = (uint8_t)(bits >> (56 - 8 * i));
++        uint32_t w[80];
++        for (int i = 0; i < 16; ++i)
++            w[i] = (uint32_t)blk[4*i] << 24 | (uint32_t)blk[4*i+1] << 16 |
++                   (uint32_t)blk[4*i+2] << 8 | blk[4*i+3];
++        for (int i = 16; i < 80; ++i) {
++            uint32_t x = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16];
++            w[i] = x << 1 | x >> 31;
++        }
++        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
++        for (int i = 0; i < 80; ++i) {
++            uint32_t f, k;
++            if (i < 20)      { f = (b & c) | (~b & d);          k = 0x5A827999u; }
++            else if (i < 40) { f = b ^ c ^ d;                   k = 0x6ED9EBA1u; }
++            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
++            else             { f = b ^ c ^ d;                   k = 0xCA62C1D6u; }
++            uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
++            e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
++        }
++        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
++    }
++    for (int i = 0; i < 5; ++i) snprintf(out + 8 * i, 9, "%08x", (unsigned)h[i]);
++}
++
+ /* Reads the ROM file at path.  Allocates and returns a cc_u16l[] buffer
+  * (host-native 16-bit, values byte-swapped from the big-endian ROM file).
+  * *out_words receives the number of 16-bit words; *raw_bytes receives the
+@@ -1507,6 +1699,40 @@ static uint64_t sram_content_hash(void)
+ /* FNV-1a-64 over the active region of s_framebuf (the verified raw VDP output,
+  * never the present-time color copy). Shared by the fixed-frame [FBHASH] path
+  * and the state-anchored [MODEHASH] path. */
++#include "recomp_mod/sha256.h"
++static void tf4_record_video(unsigned frame) {
++    static FILE *out;static int enabled=-1;
++    if(enabled<0){const char *path=getenv("TF4_VIDEO_HASHES");enabled=path!=NULL;
++        if(enabled && !(out=fopen(path,"w"))){perror(path);exit(2);}}
++    if(!enabled)return;
++    extern unsigned tf4_frame_width,tf4_frame_height;
++    unsigned w=tf4_frame_width,h=tf4_frame_height;
++    rmod_sha256_state sha;rmod_sha256_init(&sha);
++    uint16_t row[320]; if(w>320u){fprintf(stderr,"Unsupported comparison width %u\n",w);exit(2);}
++    for(unsigned y=0;y<h;++y){
++        for(unsigned x=0;x<w;++x){
++            uint32_t argb=s_framebuf[y*MAX_SCREEN_WIDTH+x];
++            unsigned red=(((argb>>16)&255)*31+127)/255;
++            unsigned green=(((argb>>8)&255)*63+127)/255;
++            unsigned blue=((argb&255)*31+127)/255;
++            row[x]=(uint16_t)((red<<11)|(green<<5)|blue);
++        }
++        rmod_sha256_update(&sha,(const uint8_t*)row,w*2);
++    }
++    uint8_t digest[32];rmod_sha256_final(&sha,digest);
++    fprintf(out,"%u,%u,%u,",frame,w,h);
++    for(unsigned n=0;n<32;++n)fprintf(out,"%02x",digest[n]);
++    /* Work RAM in the reference core's word-swapped buffer order. */
++    {
++        static uint8_t swapped[0x10000];
++        for(unsigned i=0;i<0x10000u;i+=2){swapped[i]=g_ram[i+1];swapped[i+1]=g_ram[i];}
++        rmod_sha256_init(&sha);rmod_sha256_update(&sha,swapped,sizeof swapped);
++        rmod_sha256_final(&sha,digest);
++        fputc(',',out);
++        for(unsigned n=0;n<32;++n)fprintf(out,"%02x",digest[n]);
++    }
++    fputc('\n',out);
++}
+ static uint64_t framebuf_active_hash(void)
+ {
+     uint64_t h = 0xCBF29CE484222325ULL;
+@@ -2234,6 +2460,8 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
+         gi.region               = "NTSC-U (USA)";
+         gi.expected_crc         = g_game_spec.expected_rom_crc32;
+         gi.has_expected_crc     = g_game_spec.expected_rom_crc32 != 0;
++        gi.known_sha1_hex       = g_game_spec.known_rom_sha1;
++        gi.num_known_sha1       = g_game_spec.known_rom_sha1 ? g_game_spec.num_known_rom_sha1 : 0;
+ #ifdef RECOMP_LAUNCHER_HAS_ROM_REVISIONS
+         /* The same game-owned allowlist drives the picker and CLI gate.
+          * Digests and labels are borrowed only while the launcher runs. */
+@@ -3087,6 +3315,25 @@ int main(int argc, char *argv[])
+             return 1;
+         }
+     }
++    if (g_game_spec.known_rom_sha1 && g_game_spec.num_known_rom_sha1) {
++        char actual_sha1[41];
++        int accepted = 0;
++        rom_sha1_hex(rom_raw, rom_raw_len, actual_sha1);
++        for (size_t i = 0; i < g_game_spec.num_known_rom_sha1; ++i)
++            if (g_game_spec.known_rom_sha1[i] &&
++                !strcmp(actual_sha1, g_game_spec.known_rom_sha1[i])) { accepted = 1; break; }
++        if (!accepted) {
++            fprintf(stderr,
++                    "ROM identity mismatch for %s: SHA-1=%s, expected=%s. "
++                    "Refusing to execute address-specific recompiled code.\n",
++                    g_game_spec.display_name ? g_game_spec.display_name : "game",
++                    actual_sha1, g_game_spec.known_rom_sha1[0]);
++            free(rom_buf);
++            free(rom_raw);
++            return 1;
++        }
++        fprintf(stderr, "ROM verified: SHA-1 %s\n", actual_sha1);
++    }
+ 
+     if(replay_path) {
+ #if RECOMP_LAUNCHER
+@@ -3288,7 +3535,8 @@ int main(int argc, char *argv[])
+     {
+         RecompRuntimeUiStandardConfig cfg = {0};
+         s_runtime_ui.window = window; s_runtime_ui.renderer = renderer; s_runtime_ui.texture = texture;
+-        s_runtime_ui.view_mode = s_ws_user_on ? RECOMP_RUNTIME_UI_VIEW_FIXED_16_9 : RECOMP_RUNTIME_UI_VIEW_NATIVE;
++        s_runtime_ui.view_mode = !s_ws_user_on ? RECOMP_RUNTIME_UI_VIEW_NATIVE
++            : g_app_config.widescreen_adaptive ? RECOMP_RUNTIME_UI_VIEW_ADAPTIVE : RECOMP_RUNTIME_UI_VIEW_FIXED_16_9;
+         if (game_video_viewport_enabled(g_game_spec.video)) s_runtime_ui.view_mode = RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
+         cfg.menu.title = g_game_spec.display_name; cfg.menu.subtitle = "Genesis runtime settings"; cfg.menu.theme = "genesis";
+         cfg.menu.callbacks.context = &s_runtime_ui; cfg.menu.callbacks.get_value = runtime_ui_get;
+@@ -3304,7 +3552,9 @@ int main(int argc, char *argv[])
+             cfg.features &= ~RECOMP_RUNTIME_UI_STANDARD_VIEW_MODE;
+         }
+         {
+-            static RecompRuntimeUiItem items[8]; unsigned count=0;
++            static RecompRuntimeUiItem items[12]; unsigned count=0;
++            if (!game_video_has_viewport(g_game_spec.video) && g_game_layout.ws_capable)
++                items[count++]=s_fill_item;
+             if (game_video_has_viewport(g_game_spec.video)) {
+                 memcpy(items,s_video_mod_items,sizeof s_video_mod_items); count=2;
+             }
+@@ -3729,6 +3979,7 @@ session_begin:;
+ 
+         int overlay_request = 0;
+         SDL_Event ev;
++        test_keys_push(frame_num);
+         while (window_poll_event(&ev)) {
+             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
+                 genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
+@@ -4261,6 +4512,7 @@ session_begin:;
+          * drift-fragile â€” any timing change slides content past the sample
+          * points (see GENESIS_ACCURACY_BURNDOWN.md item 8). Prefer
+          * --hash-on-mode for a pacing-invariant regression guard. */
++        tf4_record_video(frame_num);
+         if (hash_frames > 0 && (frame_num % hash_frames) == 0) {
+             fprintf(stderr, "[FBHASH] frame=%u w=%d h=%d hash=0x%016llX\n",
+                     frame_num, s_screen_width, s_screen_height,
+@@ -4311,7 +4563,15 @@ session_begin:;
+ #endif
+             ) {
+             int ow, oh; SDL_GetRendererOutputSize(renderer, &ow, &oh);
+-            if (oh > 0) { int cells = (((224 * ow + oh/2) / oh) - 320 + 15) / 16; if (cells < 1) cells = 1; if (cells > 12) cells = 12; s_ws_user_cells = cells; s_ws_user_on = 1; }
++            if (oh > 0) {
++                /* Nearest whole cell per side for the window's aspect at 224
++                 * lines: 0 at 4:3, 8 at 16:9, capped by the game's limit. */
++                int max_cells = g_game_layout.ws_max_extra_cells > 0 ? g_game_layout.ws_max_extra_cells : 12;
++                int cells = ((224 * ow + oh/2) / oh - 320 + 8) / 16;
++                if (cells < 0) cells = 0;
++                if (cells > max_cells) cells = max_cells;
++                s_ws_user_cells = cells; s_ws_user_on = 1;
++            }
+         }
+ #endif
+         int ui_open = 0;
+@@ -4423,7 +4683,7 @@ session_begin:;
+             }
+             peer_view_was_active = peer_view_is_active;
+         }
+-        SDL_RenderCopy(renderer, frame_texture, &src, NULL);
++        present_frame(renderer, frame_texture, &src);
+ #if GENESIS_HAS_RECOMP_NET
+         /* Process the peer INPUT and emit our CONFIRM before the blocking
+          * present, so confirmation delivery overlaps vsync as well. */
+@@ -4478,7 +4738,7 @@ session_begin:;
+                 }
+                 SDL_Rect active={0,0,s_screen_width,s_screen_height};
+                 SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
+-                SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,&src,NULL);
++                SDL_RenderClear(renderer);present_frame(renderer,texture,&src);
+                 now=SDL_GetPerformanceCounter();
+                 if(now<at)genesis_host_wait_until(at,perf_frequency);
+                 draw_load_hold(renderer);
+diff --git a/runner/rb_state.c b/runner/rb_state.c
+index 3e146ce..b12cdef 100644
+--- a/runner/rb_state.c
++++ b/runner/rb_state.c
+@@ -40,9 +40,9 @@ _Static_assert(sizeof(AudioEvent) == 8, "AudioEvent changed: review audio_event_
+ _Static_assert(sizeof(g_ram) == 0x10000, "work RAM size changed");
+ #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+ /* 64-bit layouts (the host pointers inside are scrubbed by machine_rb_save). */
+-_Static_assert(sizeof(GVDP) == 65824, "GVDP changed: review machine_rb_save (pointers) and rb_state");
+-_Static_assert(sizeof(GenesisBus) == 24672, "GenesisBus changed: review machine_rb_save and rb_state");
+-_Static_assert(sizeof(GenesisMachine) == 90584, "GenesisMachine changed: review machine_rb_save and rb_state");
++_Static_assert(sizeof(GVDP) == 66872, "GVDP changed: review machine_rb_save (pointers) and rb_state");
++_Static_assert(sizeof(GenesisBus) == 24704, "GenesisBus changed: review machine_rb_save and rb_state");
++_Static_assert(sizeof(GenesisMachine) == 91664, "GenesisMachine changed: review machine_rb_save and rb_state");
+ #endif
+ 
+ /* ---- sections ---------------------------------------------------------------- */
+diff --git a/runner/video/genesis_bus.c b/runner/video/genesis_bus.c
+index bd712d9..a4ac8a8 100644
+--- a/runner/video/genesis_bus.c
++++ b/runner/video/genesis_bus.c
+@@ -1,3 +1,4 @@
++#include <stdlib.h>
+ /*
+  * genesis_bus.c — clean-room Genesis 68K + Z80 bus (see genesis_bus.h).
+  * Original implementation from the documented memory map; no emulator code
+@@ -91,8 +92,8 @@ extern void glue_charge_68k_stall(uint32_t cycles);
+  * so this small synchronous model exists solely for CPU-visible status reads.
+  * The bus exposes both overflow flags and keeps BUSY clear. */
+ #define MASTER_CYCLES_PER_FRAME  (262ull * 3420ull)
+-#define YM_TIMER_A_MASTER_TICK   (144ull * 7ull)
+-#define YM_TIMER_B_MASTER_TICK   (16ull * 144ull * 7ull)
++extern uint64_t tf4_master_now(void);
++extern void audio_writedump_note(const char *tag, uint32_t stamp, unsigned value);
+ 
+ static uint64_t ym_abs_z80_stamp(void)
+ {
+@@ -106,51 +107,119 @@ static uint64_t ym_abs_68k_stamp(void)
+            (uint64_t)STAMP_68K();
+ }
+ 
+-/* Timer A period from $24 (high 8 bits) and $25 (low 2 bits): the chip counts
+- * up to $400 in 144-clock ticks, so the period is (1024 - NA) * 144 clocks,
+- * expressed at the same 7:1 master-cycle scale as timer B. */
++/* Timers count FM output samples. One sample is 144 YM clocks (1008 master
++ * cycles) on a grid that runs continuously from power-on. A CPU access at
++ * master time t observes every sample up to ceil(t / 1008): the chip is
++ * brought up to the first sample edge at or after the access. Timer A counts
++ * (1024 - NA) samples and timer B (256 - NB) * 16 samples. Deadlines below
++ * are sample indices. */
++#define YM_SAMPLE_MASTER_CYCLES 1008ull
++static uint64_t ym_grid_index(uint64_t now)
++{
++    return (now + YM_SAMPLE_MASTER_CYCLES - 1u) / YM_SAMPLE_MASTER_CYCLES;
++}
++
++/* Reference-core compatibility (Genesis Plus GX sound_update): a chip access
++ * stamped past the end of its wall frame (an instruction that straddles the
++ * frame boundary) renders samples beyond the frame's last sample edge. At the
++ * frame end those samples are discarded and their time slots are rendered
++ * again in the next frame, so the timers count them twice. Track the excess
++ * per frame and carry it into all later sample indices. Only accesses that
++ * bring the chip up to date count: data-port writes and status reads. */
++static uint64_t ym_sample_index_sync(GenesisBus *b, uint64_t now, int syncs)
++{
++    if (g_snd_frame != b->ym_grid_frame) {
++        b->ym_grid_skew += b->ym_grid_over;
++        b->ym_grid_over = 0;
++        b->ym_grid_frame = g_snd_frame;
++    }
++    uint64_t n = ym_grid_index(now);
++    if (syncs) {
++        uint64_t end = ym_grid_index((uint64_t)(g_snd_frame + 1u) * MASTER_CYCLES_PER_FRAME);
++        if (n > end && n - end > b->ym_grid_over) {
++            b->ym_grid_over = n - end;
++            audio_writedump_note("SKEW", (uint32_t)(now % MASTER_CYCLES_PER_FRAME), (unsigned)b->ym_grid_over);
++        }
++    }
++    return n + b->ym_grid_skew;
++}
++#define ym_sample_index(now) ym_sample_index_sync(b, (now), 0)
++
+ static uint64_t ym_timer_a_period(const GenesisBus *b)
+ {
+     unsigned na = ((unsigned)b->ym_timer_a_hi << 2) | b->ym_timer_a_lo;
+-    return (uint64_t)(1024u - na) * YM_TIMER_A_MASTER_TICK;
++    return (uint64_t)(1024u - na);
++}
++
++static uint64_t ym_timer_b_samples(uint8_t nb)
++{
++    return (uint64_t)(256u - (unsigned)nb) * 16u;
+ }
+ 
+-static void ym_timer_update(GenesisBus *b, uint64_t now)
++static void ym_timer_update_sync(GenesisBus *b, uint64_t now, int syncs)
+ {
+-    if (b->ym_timer_a_running && now >= b->ym_timer_a_deadline) {
++    uint64_t n = ym_sample_index_sync(b, now, syncs);
++    if (b->ym_timer_a_running && n >= b->ym_timer_a_deadline) {
+         if (b->ym_mode & 0x04u)         /* enable timer-A overflow flag */
+             b->ym_status |= 0x01u;
+         /* Overflow reloads from the register latch. A write to the latch
+          * while running leaves the current deadline in place. */
+         uint64_t period = ym_timer_a_period(b);
+-        uint64_t elapsed = now - b->ym_timer_a_deadline;
++        uint64_t elapsed = n - b->ym_timer_a_deadline;
+         b->ym_timer_a_deadline += (elapsed / period + 1u) * period;
+     }
+ 
+     if (!b->ym_timer_b_running || b->ym_timer_b_period == 0 ||
+-        now < b->ym_timer_b_deadline)
++        n < b->ym_timer_b_deadline)
+         return;
+ 
+     if (b->ym_mode & 0x08u)             /* enable timer-B overflow flag */
+         b->ym_status |= 0x02u;
+ 
+-    /* Timer B is periodic while load/enable bit 1 remains set. Advance the
+-     * deadline past 'now' without an unbounded catch-up loop. */
+-    uint64_t elapsed = now - b->ym_timer_b_deadline;
++    /* Timer B is periodic while load/enable bit 1 remains set. */
++    uint64_t elapsed = n - b->ym_timer_b_deadline;
+     uint64_t periods = elapsed / b->ym_timer_b_period + 1u;
+     b->ym_timer_b_deadline += periods * b->ym_timer_b_period;
+ }
++#define ym_timer_update(b, now) ym_timer_update_sync((b), (now), 0)
++
++/* Discrete YM2612 BUSY: a data-port write keeps status bit 7 set for 32
++ * internal cycles (6 YM clocks each, 42 master cycles), starting on the next
++ * internal-cycle edge counted from the start of the frame. */
++#define YM_INTERNAL_MASTER_CYCLES 42ull
++static void ym_mark_busy(GenesisBus *b, uint64_t now)
++{
++    uint64_t base = now - now % MASTER_CYCLES_PER_FRAME;
++    uint64_t in_frame = now - base;
++    b->ym_busy_until = base + ((in_frame + YM_INTERNAL_MASTER_CYCLES - 1u) /
++                               YM_INTERNAL_MASTER_CYCLES + 32u) * YM_INTERNAL_MASTER_CYCLES;
++}
++
++/* Status is decoded only at A1:A0 = 0 on a discrete chip; others read 0. */
++static uint8_t ym_read_status(GenesisBus *b, unsigned port, uint64_t now)
++{
++    if (port & 3u) return 0x00u;
++    ym_timer_update_sync(b, now, 1);
++    uint8_t v = (uint8_t)(b->ym_status | (now < b->ym_busy_until ? 0x80u : 0x00u));
++    static int dbg = -1; if (dbg < 0) dbg = getenv("TF4_YMR") != NULL;
++    if (dbg) audio_writedump_note("YMR", (uint32_t)(now % MASTER_CYCLES_PER_FRAME), v);
++    return v;
++}
+ 
+ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
+                                  uint64_t now)
+ {
+-    ym_timer_update(b, now);
++    ym_timer_update_sync(b, now, port & 1u);
++    if (port & 1u) ym_mark_busy(b, now);
+     unsigned bank = (port >> 1) & 1u;
+     if ((port & 1u) == 0) {
+         b->ym_addr[bank] = val;
++        b->ym_addr_bank = (uint8_t)bank;
+         return;
+     }
+-    if (bank != 0) return;              /* timers live in register bank 0 */
++    /* Data goes to the register the single address latch names, whichever
++     * data port carries it (as in the reference core, verified on hardware). */
++    if (b->ym_addr_bank != 0) return;   /* timers live in register bank 0 */
+ 
+     uint8_t reg = b->ym_addr[0];
+     if (reg == 0x24u) {
+@@ -159,8 +228,7 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
+         b->ym_timer_a_lo = val & 0x03u;
+     } else if (reg == 0x26u) {
+         b->ym_timer_b = val;
+-        b->ym_timer_b_period =
+-            (uint64_t)(256u - (unsigned)val) * YM_TIMER_B_MASTER_TICK;
++        b->ym_timer_b_period = ym_timer_b_samples(val);
+     } else if (reg == 0x27u) {
+         /* Bits 4/5 clear timer A/B flags; bit 1 loads/runs timer B; bit 3
+          * enables its overflow flag. RKA writes $3C (clear/stop), updates
+@@ -170,17 +238,15 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
+         b->ym_mode = val;
+         /* The load edge starts A. A flag clear while loaded keeps its phase. */
+         if ((val & 0x01u) && !b->ym_timer_a_running)
+-            b->ym_timer_a_deadline = now + ym_timer_a_period(b);
++            b->ym_timer_a_deadline = ym_sample_index(now) + ym_timer_a_period(b);
+         b->ym_timer_a_running = val & 0x01u;
+         if (val & 0x02u) {
+             /* Loading starts a stopped timer. A flag acknowledgement that
+              * leaves it loaded must preserve the running timer's phase. */
+             if (!b->ym_timer_b_running) {
+                 if (b->ym_timer_b_period == 0)
+-                    b->ym_timer_b_period =
+-                        (uint64_t)(256u - (unsigned)b->ym_timer_b) *
+-                        YM_TIMER_B_MASTER_TICK;
+-                b->ym_timer_b_deadline = now + b->ym_timer_b_period;
++                    b->ym_timer_b_period = ym_timer_b_samples(b->ym_timer_b);
++                b->ym_timer_b_deadline = ym_sample_index(now) + b->ym_timer_b_period;
+             }
+             b->ym_timer_b_running = 1;
+         } else {
+@@ -193,7 +259,7 @@ void gbus_init(GenesisBus *b, GVDP *vdp)
+ {
+     memset(b, 0, sizeof(*b));
+     b->vdp = vdp;
+-    b->version = 0x80;          /* overseas (non-Japan) NTSC, no FDD          */
++    b->version = 0xa0;          /* overseas (non-Japan) NTSC, no FDD          */
+     b->z80_reset_off = 0;       /* Z80 starts held in reset                   */
+     b->z80_busreq = 0;
+ }
+@@ -388,13 +454,11 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
+             return (uint16_t)(((uint16_t)b->z80_ram[off] << 8)
+                               | b->z80_ram[(off + 1u) & 0x1FFFu]);
+         }
+-        /* YM2612 status ($A04000-$A04003, mirrored to $A05FFF): BUSY remains
++        /* YM2612 status ($A04000-$A04003, mirrored to $A05FFF): discrete BUSY,
+          * clear, while timer flags are updated synchronously for polling
+          * drivers. Mirror the byte onto both word lanes for 68K byte reads. */
+-        if ((a & 0xFFFFu) < 0x6000u) {
+-            ym_timer_update(b, ym_abs_68k_stamp());
+-            return (uint16_t)((uint16_t)b->ym_status * 0x0101u);
+-        }
++        if ((a & 0xFFFFu) < 0x6000u)
++            return (uint16_t)((uint16_t)ym_read_status(b, a & 3u, ym_abs_68k_stamp()) * 0x0101u);
+         return 0xFFFFu;                          /* bank/PSG region: open bus  */
+     }
+     if (a >= 0xA10000u && a < 0xA10020u) return io_read(b, a);      /* I/O      */
+@@ -497,8 +561,10 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
+     }
+     if (a >= 0xA10000u && a < 0xA10020u) { io_write(b, a, (uint8_t)v); return; }
+     if (a == 0xA11100u) { b->z80_busreq = (v & 0x0100) ? 1 : 0;
++        audio_writedump_note("BRQ", (uint32_t)(tf4_master_now() % MASTER_CYCLES_PER_FRAME), b->z80_busreq);
+         snd_trace_busreq("REQ", b->z80_busreq); return; }                /* [SND-TRACE] */
+     if (a == 0xA11200u) { int o = b->z80_reset_off; b->z80_reset_off = (v & 0x0100) ? 1 : 0;
++        audio_writedump_note("RST", (uint32_t)(tf4_master_now() % MASTER_CYCLES_PER_FRAME), b->z80_reset_off);
+         /* Asserting the reset line (1->0) resets the Z80 core: it must restart
+          * at $0000 on release. The actual core reset is deferred to step_z80
+          * (the core lives in the scheduler). Without this the Z80 resumed from
+@@ -559,10 +625,8 @@ uint8_t gbus_z80_read(GenesisBus *b, uint16_t addr)
+ {
+     if (addr < 0x4000u) return b->z80_ram[addr & 0x1FFFu];         /* RAM+mirror */
+     /* YM2612 status: BUSY is clear; timer flags advance on scheduler time. */
+-    if (addr < 0x6000u) {
+-        ym_timer_update(b, ym_abs_z80_stamp());
+-        return b->ym_status;
+-    }
++    if (addr < 0x6000u)
++        return ym_read_status(b, addr & 3u, ym_abs_z80_stamp());
+     if (addr < 0x8000u) return 0xFFu;                               /* bank/PSG   */
+     /* $8000-$FFFF: banked window into the 68K bus. */
+     uint32_t a68 = ((uint32_t)b->z80_bank << 15) + (uint32_t)(addr - 0x8000u);
+@@ -578,9 +642,9 @@ void gbus_z80_write(GenesisBus *b, uint16_t addr, uint8_t val)
+         uint8_t port = (uint8_t)(addr & 3);
+         ym_write_side_effect(b, port, val, ym_abs_z80_stamp());
+         CHIP_PC_Z80();
+-        if (port & 1u)
+-            audio_event_push_latched(machine_z80_stamp(), port,
+-                                     b->ym_addr[port >> 1], val);
++        if (port & 1u)   /* the latched bank selects the register */
++            audio_event_push_latched(machine_z80_stamp(), (uint8_t)((b->ym_addr_bank << 1) | 1u),
++                                     b->ym_addr[b->ym_addr_bank], val);
+         else
+             audio_event_push(machine_z80_stamp(), port, val);
+         return;
+diff --git a/runner/video/genesis_bus.h b/runner/video/genesis_bus.h
+index 0054723..7c6bb7a 100644
+--- a/runner/video/genesis_bus.h
++++ b/runner/video/genesis_bus.h
+@@ -42,7 +42,10 @@ typedef struct GenesisBus {
+      * the cycle-stamped mixer, but the emulated CPUs must observe timer flags
+      * synchronously while polling $4000/$A04000 (RKA's Z80 driver uses timer
+      * B as its music tick). */
+-    uint8_t  ym_addr[2];                /* address latch for ports 0/1         */
++    uint8_t  ym_addr[2];                /* address written through ports 0/2   */
++    uint8_t  ym_addr_bank;              /* bank of the last address write: the
++                                         * chip has ONE latch, so either data
++                                         * port writes that bank's register   */
+     uint8_t  ym_timer_a_hi;             /* register $24                        */
+     uint8_t  ym_timer_a_lo;             /* register $25 bits 1:0               */
+     uint8_t  ym_timer_b;                /* register $26                        */
+@@ -50,9 +53,13 @@ typedef struct GenesisBus {
+     uint8_t  ym_status;                 /* timer overflow flags, bits 1..0     */
+     uint8_t  ym_timer_a_running;
+     uint8_t  ym_timer_b_running;
+-    uint64_t ym_timer_a_deadline;       /* absolute scheduler master cycles    */
+-    uint64_t ym_timer_b_deadline;       /* absolute scheduler master cycles    */
+-    uint64_t ym_timer_b_period;         /* cached period in master cycles      */
++    uint64_t ym_timer_a_deadline;       /* absolute FM sample index            */
++    uint64_t ym_timer_b_deadline;       /* absolute FM sample index            */
++    uint64_t ym_busy_until;             /* discrete YM2612 BUSY end (absolute) */
++    uint64_t ym_grid_frame;             /* wall frame of ym_grid_over          */
++    uint64_t ym_grid_over;              /* samples rendered past this frame end */
++    uint64_t ym_grid_skew;              /* re-rendered samples carried forward */
++    uint64_t ym_timer_b_period;         /* period in FM samples                */
+ 
+     /* Controllers / I-O. */
+     uint16_t pad[2];                    /* live button state (GPAD_* bits, 12) */
+diff --git a/runner/video/genesis_machine.c b/runner/video/genesis_machine.c
+index 9718e2f..d3a5863 100644
+--- a/runner/video/genesis_machine.c
++++ b/runner/video/genesis_machine.c
+@@ -1,3 +1,4 @@
++#include <stdlib.h>
+ /*
+  * genesis_machine.c — clean-room own-backend scheduler (see genesis_machine.h).
+  * Per-scanline frame loop driving the recompiled 68K (glue fiber), the superzazu
+@@ -164,6 +165,21 @@ static uint32_t s_cram_argb[GVDP_OUTPUT_PALETTE_SIZE];
+  * authentic nonlinear Genesis DAC ladder (genesis_dac.h), not linear ×36. */
+ static uint32_t bgr9_to_argb(uint16_t c, int lvl)
+ {
++    /* Optional comparison presentation: preserve CRAM codes using the
++     * reference frontend's RGB565 encoding. Normal play uses the DAC ladder. */
++    static int digital=-1;
++    if(digital<0) digital=getenv("TF4_COMPARE_RGB565")!=NULL;
++    if(digital) {
++        unsigned rgb=0;
++        for(unsigned channel=0;channel<3;++channel) {
++            unsigned v=(c>>(channel*4+1))&7;
++            unsigned nibble=lvl==0?v*2u:lvl==1?v:v+7u;
++            unsigned bits=channel==1?6u:5u;
++            unsigned n=((nibble*17u)>>(8u-bits));
++            rgb |= (n*255u/((1u<<bits)-1u))<<(16-8*channel);
++        }
++        return 0xff000000u|rgb;
++    }
+     return genesis_dac_cram_to_argb(c, lvl);
+ }
+ static void colour_cb(void *u, unsigned idx, uint16_t bgr9)
+@@ -182,8 +198,24 @@ static uint16_t vdp_bus_read(void *u, uint32_t a) { (void)u; return gbus_read16(
+  * Genesis Z80 has no separate I/O space wired up; port IN/OUT collapse onto
+  * the memory bus using the 16-bit BC port address (no Genesis game driver
+  * executes IN/OUT). */
+-static uint8_t z80_read (void *u, uint16_t a)            { return gbus_z80_read((GenesisBus *)u, a); }
+-static void    z80_write(void *u, uint16_t a, uint8_t v) { gbus_z80_write((GenesisBus *)u, a, v); }
++/* A Z80 access to the 68K bus (the $8000-$FFFF bank window and the
++ * $7F00-$7FFF VDP/PSG window) arbitrates for it. Charge the measured average
++ * of three Z80 wait states per access. */
++#define Z80_BANK_WAIT_CYCLES 3u
++static inline void z80_68k_bus_wait(uint16_t a)
++{
++    if (a >= 0x7F00u) g_machine.z80.cyc += Z80_BANK_WAIT_CYCLES;
++}
++static uint8_t z80_read (void *u, uint16_t a)
++{
++    z80_68k_bus_wait(a);
++    return gbus_z80_read((GenesisBus *)u, a);
++}
++static void    z80_write(void *u, uint16_t a, uint8_t v)
++{
++    z80_68k_bus_wait(a);
++    gbus_z80_write((GenesisBus *)u, a, v);
++}
+ static uint8_t z80_port_in(z80 *z, uint8_t port)
+ {
+     return gbus_z80_read((GenesisBus *)z->userdata, (uint16_t)((z->b << 8) | port));
+@@ -422,9 +454,20 @@ void machine_set_pad_type(int port, int six_button)
+ static uint32_t s_line_base   = 0;   /* master cycle at the start of the current scanline   */
+ static uint32_t s_z80_off     = 0;   /* progress within the scanline, in master cycles      */
+ 
+-/* Stamp for Z80-origin chip writes (called from genesis_bus.c). */
++/* While an interpreted instruction executes, its base cycles (and any bus
++ * wait states so far) are already charged, as on the reference core: bus
++ * accesses observe the clock after the instruction's opcode timing. */
++static int           s_z80_in_insn = 0;
++/* The previous instruction was EI: the next boundary does not sample /INT. */
++static int           s_z80_after_ei = 0;
++static unsigned long s_z80_insn_c0 = 0;
++
++/* Stamp for Z80-origin chip writes and status reads (genesis_bus.c). */
+ uint32_t machine_z80_stamp(void)
+ {
++    if (s_z80_in_insn)
++        return s_line_base + s_z80_off +
++               (uint32_t)(g_machine.z80.cyc - s_z80_insn_c0) * MASTER_PER_Z80;
+     return s_line_base + s_z80_off;
+ }
+ 
+@@ -458,12 +501,31 @@ static int z80_ready(GenesisMachine *m)
+         z80_recomp_mirror_to_interpreter(&m->z80);
+ #else
+         z80_own_reset(&m->z80);
++        s_z80_after_ei = 0;
+ #endif
+         m->bus.z80_reset_pending = 0;
+     }
+     return 1;
+ }
+ 
++/* Diagnostic per-instruction Z80 trace: TF4_Z80_TRACE=<path> with wall
++ * frames TF4_Z80_FROM..TF4_Z80_TO. Disabled (one branch) otherwise. */
++static void z80_trace_insn(uint16_t pc, uint32_t master)
++{
++    static FILE *fp; static int init; static unsigned long from, to;
++    if (!init) {
++        const char *p = getenv("TF4_Z80_TRACE"); init = 1;
++        if (p && *p) {
++            fp = fopen(p, "w");
++            from = strtoul(getenv("TF4_Z80_FROM") ? getenv("TF4_Z80_FROM") : "0", NULL, 10);
++            to = strtoul(getenv("TF4_Z80_TO") ? getenv("TF4_Z80_TO") : "0", NULL, 10);
++        }
++    }
++    extern unsigned long g_snd_frame;
++    if (!fp || g_snd_frame < from || g_snd_frame > to) return;
++    fprintf(fp, "%lu %u %04X\n", g_snd_frame, master, pc);
++}
++
+ /* Execute Z80 instructions from line-relative cycle `done` until it reaches
+  * `target`; returns the cycle reached (>= target: the last instruction may
+  * overshoot). Each instruction's chip writes stamp at its start cycle. */
+@@ -477,14 +539,30 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
+     done=z80_recomp_run_slice(done,target,&s_z80_off,MASTER_PER_Z80);
+ #else
+     while (done < target) {
+-        /* Stamp chip writes made by this instruction at its start cycle
+-         * (master) — machine_z80_stamp() reads this for the event queue. */
+-        s_z80_off = done * MASTER_PER_Z80;
+ #ifdef GENESIS_Z80_RECOMP
++        s_z80_off = done * MASTER_PER_Z80;
+         done+=z80_recomp_step_one();
+ #else
++        /* Interrupts are sampled before each instruction while the span
++         * still has time left, never directly after EI, and not after the
++         * span's last instruction: a /INT released at the end of the
++         * vblank line is not seen by an instruction that crossed it. */
+         unsigned long c0 = m->z80.cyc;
+-        z80_step(&m->z80);     /* one instruction, then interrupt processing */
++        if (!s_z80_after_ei) {
++            z80_accept_interrupts(&m->z80);
++            if (m->z80.cyc != c0) {
++                done += (uint32_t)(m->z80.cyc - c0);
++                if (done >= target) break;
++                c0 = m->z80.cyc;
++            }
++        }
++        /* Chip writes made by this instruction stamp from its start cycle
++         * plus the cycles it has charged (machine_z80_stamp). */
++        s_z80_off = done * MASTER_PER_Z80;
++        z80_trace_insn(m->z80.pc, s_line_base + done * MASTER_PER_Z80);
++        s_z80_insn_c0 = c0; s_z80_in_insn = 1;
++        s_z80_after_ei = z80_step_no_interrupts(&m->z80) ? 1 : 0;
++        s_z80_in_insn = 0;
+         done += (uint32_t)(m->z80.cyc - c0);
+ #endif
+     }
+@@ -493,6 +571,34 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
+     return done;
+ }
+ 
++/* Z80 vblank IRQ window. The VDP asserts /INT on the first vblank line at
++ * the V-interrupt point (788 master cycles into the line in H40, 770 in
++ * H32) and releases it at the end of that line; an IRQ the Z80 has not
++ * accepted by then is lost. s_z80_irq_window is 1 on that line before the
++ * assertion, 2 while asserted, and 0 otherwise. */
++static int      s_z80_irq_window = 0;
++static uint32_t s_z80_irq_z = 0;   /* line-relative Z80 cycle of assertion */
++
++static void z80_assert_vblank_irq(GenesisMachine *m)
++{
++#ifdef GENESIS_Z80_RECOMP
++    z80_recomp_assert_irq();
++#else
++    m->z80.int_pending = 1;   /* sampled before the next instruction */
++#endif
++    s_z80_irq_window = 2;
++}
++
++static uint32_t z80_run_span_irq(GenesisMachine *m, uint32_t done, uint32_t target)
++{
++    if (s_z80_irq_window == 1) {
++        if (done < s_z80_irq_z)
++            done = z80_run_span(m, done, target < s_z80_irq_z ? target : s_z80_irq_z);
++        if (done >= s_z80_irq_z) z80_assert_vblank_irq(m);
++    }
++    return done < target ? z80_run_span(m, done, target) : done;
++}
++
+ /* Bring the Z80 up to master cycle `master_now` of the current wall frame
+  * (the 68K's own time, STAMP_68K) before a 68K access to the Z80 domain made
+  * inside an atomically-executed interrupt handler.
+@@ -530,7 +636,7 @@ void machine_z80_sync_to(uint32_t master_now)
+      * first vblank line (machine_run_frame_ex), i.e. at the end of that line.
+      * The next assertion still ahead of the Z80's line is this frame's when
+      * that point has not been reached yet, else the next frame's. */
+-    const uint32_t irq_at = ((uint32_t)gvdp_screen_height(&m->vdp) + 1u) * MASTER_PER_LINE;
++    const uint32_t irq_at = MASTER_PER_LINE;
+     const uint32_t z80_line_pos = s_line_base + s_z80_line_target * MASTER_PER_Z80;
+     const uint32_t cap = z80_line_pos >= irq_at ? LINES_TOTAL * MASTER_PER_LINE + irq_at
+                                                 : irq_at;
+@@ -538,7 +644,7 @@ void machine_z80_sync_to(uint32_t master_now)
+     int clamped = master_now > cap;
+     if (clamped) master_now = cap;
+     if (master_now <= s_line_base) return;
+-    uint32_t want = (master_now - s_line_base) / MASTER_PER_Z80;
++    uint32_t want = (master_now - s_line_base + MASTER_PER_Z80 - 1u) / MASTER_PER_Z80;
+     uint32_t have = s_z80_line_target + m->z80_cycle_debt;
+     if (want <= have) return;
+     if (!z80_ready(m)) {
+@@ -550,7 +656,7 @@ void machine_z80_sync_to(uint32_t master_now)
+         return;
+     }
+     if (clamped) s_z80_sync_capped++;   /* a running Z80 stopped short of the 68K */
+-    uint32_t done = z80_run_span(m, have, want);
++    uint32_t done = z80_run_span_irq(m, have, want);
+     m->z80_cycle_debt = done - s_z80_line_target;
+     s_z80_sync_runs++;
+     s_z80_sync_cycles += done - have;
+@@ -567,14 +673,14 @@ void machine_z80_sync_stats(uint64_t out[6])
+ 
+ static void step_z80(GenesisMachine *m, uint32_t target)
+ {
+-    if (!z80_ready(m)) return;
++    if (!z80_ready(m)) { m->z80_cycle_debt=0; return; }
+     int pend_before =
+ #ifdef GENESIS_Z80_RECOMP
+         z80_recomp_irq_pending();
+ #else
+         m->z80.int_pending ? 1 : 0;
+ #endif
+-    uint32_t done = z80_run_span(m, m->z80_cycle_debt, target);
++    uint32_t done = z80_run_span_irq(m, m->z80_cycle_debt, target);
+     m->z80_cycle_debt = done - target;
+ #ifdef GEN_DEV_TRACE
+     /* [SND-TRACE] V-int acceptance: pending fell 1->0 during this slice. */
+@@ -624,6 +730,7 @@ void genesis_indexed_sink_adapter(void *ctx,int line,const uint32_t *argb,int wi
+     if(pixels && pixels->argb)pixels->argb(pixels->user,line,argb,width);
+ }
+ 
++unsigned tf4_frame_width,tf4_frame_height;
+ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
+                           const GenesisScanlineProducer *producer)
+ {
+@@ -635,14 +742,28 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
+     static uint32_t rowbuf[GVDP_MAX_WIDTH];
+     static GVDPRasterRow raster;
+ 
+-    for (int line = 0; line < LINES_TOTAL; line++) {
++    /* Sample from VBlank to VBlank like the reference frontend. */
++    tf4_frame_width=gvdp_screen_width(&m->vdp);
++    tf4_frame_height=(m->vdp.reg[1]&4u)?gvdp_output_height(&m->vdp):192;
++    for (int elapsed_line = 0; elapsed_line < LINES_TOTAL; elapsed_line++) {
++        int line=(elapsed_line+active_h)%LINES_TOTAL;
+         unsigned irq = gvdp_begin_scanline(&m->vdp, line);
+         g_snd_line = (unsigned)line;   /* [SND-TRACE] */
+-        s_line_base = (uint32_t)line * MASTER_PER_LINE;
++        s_line_base = (uint32_t)elapsed_line * MASTER_PER_LINE;
+         s_z80_off   = 0;   /* 68K writes during the chunk below land at the line start */
+         s_z80_line_target = 0;   /* Z80 sits at line-relative z80_cycle_debt */
++        /* Every frame's first vblank line asserts the Z80 IRQ, independent of
++         * the 68K V-interrupt enable (none on the first frame after reset). */
++        if (elapsed_line == 0 && g_snd_frame != 0) {
++            unsigned vint = gvdp_screen_width(&m->vdp) == 320 ? 788u : 770u;
++            s_z80_irq_z = (vint + MASTER_PER_Z80 - 1u) / MASTER_PER_Z80;
++            s_z80_irq_window = 1;
++        }
+ 
+         /* Advance the recompiled 68K ~one scanline (it parks at WaitForVBlank). */
++        extern void tf4_queue_irq(int,unsigned);
++        if(line==active_h && g_snd_frame!=0) tf4_queue_irq(6,gvdp_screen_width(&m->vdp)==320?788u:770u);
++        if(irq & GVDP_IRQ_HBLANK) tf4_queue_irq(4,0);
+         glue_run_game_chunk(M68K_PER_LINE);
+ 
+         /* If a prior V-int was latched while the 68K had IRQs masked (e.g. a
+@@ -656,35 +777,13 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
+         step_z80(m, Z80_PER_LINE);
+         s_z80_line_target = Z80_PER_LINE;   /* halted or not, the line's time passed */
+ 
+-        /* Deliver interrupts to the 68K (and the Z80 at vblank). */
+-        if (irq & GVDP_IRQ_VBLANK) {
+-            /* Assert the Z80 vblank IRQ and LEAVE it pending — the Z80 takes it
+-             * on a later step_z80 (when IFF1 is enabled) and superzazu clears
+-             * int_pending on accept. The old code de-asserted immediately with
+-             * no Z80 step in between, so the Z80 never took the interrupt: its
+-             * $0038 handler never ran, the SMPS driver's main loop waited
+-             * forever on the per-frame flag the handler sets (e.g. Z80 RAM
+-             * $1C30), and no music played. */
+-#ifdef GEN_DEV_TRACE
+-            /* [SND-TRACE] pending_was=1 means last frame's V-int was never
+-             * accepted (sticky stack-up) — the suspected phase divergence. */
+-            if (g_snd_trace && g_snd_frame >= SND_TRACE_START_FRAME) {
+-                SndEvt *e = snd_evt(SND_VASSERT);
+-#ifdef GENESIS_Z80_RECOMP
+-                e->v1 = z80_recomp_irq_pending();
+-                e->v2 = z80_recomp_iff1();
+-#else
+-                e->v1 = m->z80.int_pending ? 1 : 0;   /* pending_was */
+-                e->v2 = m->z80.iff1        ? 1 : 0;   /* iff1        */
+-#endif
+-            }
+-#endif
+-#ifdef GENESIS_Z80_RECOMP
+-            z80_recomp_assert_irq();
+-#else
+-            m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
++        /* The Z80 /INT line drops at the end of the vblank line. A halted
++         * Z80 never ran to the assertion point; it misses the IRQ too. */
++        if (s_z80_irq_window) {
++#ifndef GENESIS_Z80_RECOMP
++            m->z80.int_pending = 0;
+ #endif
+-            glue_own_interrupt(6, &m->vdp);
++            s_z80_irq_window = 0;
+         }
+ 
+         /* Render + emit active scanlines. In interlace mode 2 each raster
+@@ -740,7 +839,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
+         /* IRQ4 follows the completed active scanline. Its palette/plane
+          * writes affect the next row, including a counter of223 used to
+          * prepare an offscreen water palette after the last visible row. */
+-        if (irq & GVDP_IRQ_HBLANK) glue_own_interrupt(4, &m->vdp);
++
+ 
+         m->master_cycle += MASTER_PER_LINE;
+     }
+diff --git a/runner/video/genesis_vdp.c b/runner/video/genesis_vdp.c
+index 353ada4..6cc50a9 100644
+--- a/runner/video/genesis_vdp.c
++++ b/runner/video/genesis_vdp.c
+@@ -1,3 +1,6 @@
++#include <stdlib.h>
++
++#include <stdio.h>
+ /*
+  * genesis_vdp.c — clean-room Sega Genesis VDP (315-5313): core + DMA.
+  *
+@@ -132,6 +135,7 @@ void gvdp_reset(GVDP *v)
+     v->hint_counter = 0;
+     v->scanline = 0;
+     v->dma_fill_pending = 0;
++    v->mid_line = -1;
+     s_pending_68k_stall = 0;
+     /* Sensible auto-increment default; games set it explicitly. */
+     if (REG_AUTOINC(v) == 0) REG_AUTOINC(v) = 2;
+@@ -177,12 +181,25 @@ int gvdp_interlace_double(const GVDP *v){ return MODE4_IM2(v) ? 1 : 0; }
+ int gvdp_output_height(const GVDP *v) { return gvdp_screen_height(v) << gvdp_interlace_double(v); }
+ 
+ /* ---- VRAM/CRAM/VSRAM word access ------------------------------------------ */
++static void sat_cache_byte(GVDP *v, uint16_t addr, uint8_t value)
++{
++    uint16_t base_mask = MODE4_H40(v) ? 0xFC00u : 0xFE00u;
++    uint16_t satb = (uint16_t)((REG_SPRITE_NT(v) << 9) & base_mask);
++    if ((addr & base_mask) == satb)
++        v->sat_cache[addr & (uint16_t)~base_mask & 0x3FFu] = value;
++}
++static void vram_store(GVDP *v, uint16_t addr, uint8_t value)
++{
++    v->vram[addr] = value;
++    sat_cache_byte(v, addr, value);
++}
++
+ /* VRAM word write carries the documented byte-swap on odd addresses. */
+ static void vram_write_word(GVDP *v, uint16_t addr, uint16_t value)
+ {
+     uint16_t a = addr & 0xFFFE;
+-    if (addr & 1) { v->vram[a] = (uint8_t)value; v->vram[(uint16_t)(a + 1)] = (uint8_t)(value >> 8); }
+-    else          { v->vram[a] = (uint8_t)(value >> 8); v->vram[(uint16_t)(a + 1)] = (uint8_t)value; }
++    if (addr & 1) { vram_store(v, a, (uint8_t)value); vram_store(v, (uint16_t)(a + 1), (uint8_t)(value >> 8)); }
++    else          { vram_store(v, a, (uint8_t)(value >> 8)); vram_store(v, (uint16_t)(a + 1), (uint8_t)value); }
+ }
+ 
+ static uint16_t vram_read_word(const GVDP *v, uint16_t addr)
+@@ -199,10 +216,26 @@ static void cram_write(GVDP *v, uint16_t addr, uint16_t value)
+     if (v->colour_updated) v->colour_updated(v->colour_updated_user, idx, bgr9);
+ }
+ 
++/* Lines are drawn at their start, as in the reference core: the renderer
++ * reads VSRAM as it stood when the line began, so a write during line N
++ * first shows on line N+1. In 2-cell mode a write by cycle 860 of an active
++ * line with the display on redraws that line (the reference re-renders it). */
++static uint16_t s_vsram_line[GVDP_VSRAM_ENTRIES];
++static int s_vsram_line_valid;
+ static void vsram_write(GVDP *v, uint16_t addr, uint16_t value)
+ {
+     unsigned idx = (addr >> 1);
+-    if (idx < GVDP_VSRAM_ENTRIES) v->vsram[idx] = value & 0x03FF;
++    if (idx < GVDP_VSRAM_ENTRIES) {
++        v->vsram[idx] = value & 0x03FF;
++        if (v->reg[11] & 0x04) {
++            extern uint64_t tf4_master_now(void);
++            uint64_t m = tf4_master_now() % (262ull * 3420ull);
++            int active_h = gvdp_screen_height(v);
++            int vline = (int)((m / 3420u + (uint64_t)active_h) % 262u);
++            if (vline < active_h && MODE2_DISPLAY_ON(v) && (m % 3420u) <= 860u)
++                s_vsram_line[idx] = v->vsram[idx];
++        }
++    }
+ }
+ 
+ /* ---- DMA ------------------------------------------------------------------ */
+@@ -221,8 +254,14 @@ static uint32_t dma_source_68k(const GVDP *v)
+     return s << 1;
+ }
+ 
++static void data_bus_write(GVDP *v, uint16_t value) {
++    v->data_fifo[v->data_fifo_next]=value;
++    v->data_fifo_next=(v->data_fifo_next+1u)&3u;
++}
++
+ static void dma_store(GVDP *v, uint16_t value)
+ {
++    data_bus_write(v, value);
+     switch (v->code & 0x0F) {
+         case CODE_VRAM_WRITE: vram_write_word(v, v->address, value); break;
+         case CODE_CRAM_WRITE: cram_write(v, v->address, value);      break;
+@@ -246,10 +285,35 @@ static void dma_run_68k_to_vdp(GVDP *v)
+      * earlier than hardware. */
+     {
+         int blanked = v->in_vblank || !MODE2_DISPLAY_ON(v);
+-        uint32_t slots = blanked ? (MODE4_H40(v) ? 205u : 166u)
+-                                 : (MODE4_H40(v) ? 18u  : 16u);
+-        uint32_t charge = (uint32_t)(((uint64_t)len * 488u) / slots);
+-        s_pending_68k_stall += charge;
++        uint32_t slots=blanked ? (MODE4_H40(v)?204u:166u) : (MODE4_H40(v)?18u:16u);
++        if ((v->code&15u)==CODE_VRAM_WRITE) slots/=2;
++        else if (blanked) slots=MODE4_H40(v)?198u:161u;
++        extern uint64_t tf4_master_now(void);
++        extern unsigned tf4_read_strobe(void);
++        uint64_t start=tf4_master_now(), cursor=start;
++        unsigned left=len, height=gvdp_screen_height(v), slices=0;
++        while(left) {
++            unsigned t=(unsigned)(cursor%(262u*3420u));
++            unsigned end_blank=(262u-height-1u)*3420u;
++            int vb=t<end_blank;
++            unsigned span=vb?end_blank-t:3420u-t%3420u;
++            int blank=vb || !MODE2_DISPLAY_ON(v);
++            unsigned rate=blank ? (MODE4_H40(v)?204u:166u) : (MODE4_H40(v)?18u:16u);
++            if((v->code&15u)==CODE_VRAM_WRITE)rate/=2;
++            else if(blank)rate=MODE4_H40(v)?198u:161u;
++            unsigned capacity=span*rate/3420u;
++            ++slices;
++            if(left<capacity){cursor+=(uint64_t)left*3420u/rate;break;}
++            cursor+=span;left-=capacity;
++        }
++        uint32_t clocks=(uint32_t)(cursor-start);
++        /* The transfer owns the bus across slice boundaries. Retirement of
++         * the triggering write overlaps that hold instead of following it. */
++        unsigned overlap=tf4_read_strobe();
++        if(slices>1 && clocks>=overlap)clocks-=overlap;
++        extern void tf4_dma_master(unsigned);
++        tf4_dma_master(clocks);
++        uint32_t charge=clocks/7u;
+ #ifdef GEN_DEV_TRACE
+         /* [DMA-STALL] any single 68K->VDP transfer charging more than ~half a
+          * frame of 68K freeze is wildly outside S1's real DMA sizes — dump the
+@@ -290,7 +354,7 @@ static void dma_run_vram_copy(GVDP *v)
+     uint32_t len = dma_length(v);
+     uint16_t src = (uint16_t)(((uint32_t)REG_DMA_SRC_LO(v)) | ((uint32_t)REG_DMA_SRC_MID(v) << 8));
+     while (len--) {
+-        v->vram[v->address & 0xFFFF] = v->vram[src & 0xFFFF];
++        vram_store(v, (uint16_t)v->address, v->vram[src & 0xFFFF]);
+         src = (uint16_t)(src + 1);
+         v->address = (uint16_t)(v->address + REG_AUTOINC(v));
+     }
+@@ -298,15 +362,36 @@ static void dma_run_vram_copy(GVDP *v)
+ 
+ /* VRAM fill is armed here and completed by the next data-port write, which
+  * supplies the fill byte (hardware behaviour). */
++extern uint64_t tf4_master_now(void);
++static uint64_t fill_busy_until;
+ static void dma_run_vram_fill_data(GVDP *v, uint16_t value)
+ {
+     uint32_t len = dma_length(v);
+     uint8_t fill = (uint8_t)(value >> 8);
++    unsigned slots = MODE4_H40(v) ? 204u : 166u;
++    if (!v->in_vblank && MODE2_DISPLAY_ON(v)) slots = MODE4_H40(v) ? 18u : 16u;
++    /* One initiating data-port write precedes the fill transfers. */
++    uint64_t cursor = tf4_master_now()+2u*(3420u/slots);
++    unsigned left = len, height=gvdp_screen_height(v);
++    while (left) {
++        unsigned in_frame=(unsigned)(cursor%(262u*3420u));
++        unsigned vb_end=(262u-height-1u)*3420u;
++        int is_blank=in_frame<vb_end;
++        unsigned span=is_blank?vb_end-in_frame:3420u-in_frame%3420u;
++        unsigned rate=(is_blank || !MODE2_DISPLAY_ON(v))
++                    ? (MODE4_H40(v)?204u:166u) : (MODE4_H40(v)?18u:16u);
++        unsigned capacity=span*rate/3420u;
++        if(left<capacity){cursor+=(uint64_t)left*3420u/rate;break;}
++        cursor+=span;
++        left-=capacity;
++    }
++    fill_busy_until=cursor;
++
+     /* The triggering write itself lands normally first. */
+     vram_write_word(v, v->address, value);
+     v->address = (uint16_t)(v->address + REG_AUTOINC(v));
+     while (len--) {
+-        v->vram[(v->address ^ 1) & 0xFFFF] = fill;
++        vram_store(v, (uint16_t)(v->address ^ 1), fill);
+         v->address = (uint16_t)(v->address + REG_AUTOINC(v));
+     }
+     v->dma_fill_pending = 0;
+@@ -344,8 +429,59 @@ static void maybe_start_dma(GVDP *v)
+ }
+ 
+ /* ---- 68K port interface --------------------------------------------------- */
++extern uint64_t tf4_master_now(void);
++static void sprite_parse(GVDP *v, int target);
++static void ws_decide_sprites(const GVDP *v);
+ static void set_register(GVDP *v, unsigned index, uint8_t value)
+ {
++    if (index == 1 || index == 5) {
++        /* The reference core re-renders the current line when the display is
++         * switched on during it, and re-parses the next line's sprites when
++         * the table base moves during horizontal blank. */
++        uint64_t m = tf4_master_now() % (262ull * 3420ull);
++        int active_h = gvdp_screen_height(v);
++        int vline = (int)((m / 3420u + (uint64_t)active_h) % 262u);
++        int off = (int)(m % 3420u);
++        uint8_t old = v->reg[index];
++        if (index < GVDP_NUM_REGISTERS) v->reg[index] = value;
++        /* The reference redraws (and so re-parses) only when the toggle lands
++         * by cycle 860 or before the visible pixels end. */
++        int px_end = off <= 860 ? 0 : (off - 860) / (MODE4_H40(v) ? 8 : 10) + 16;
++        int redraw = off <= 860 || px_end < gvdp_screen_width(v);
++        int reparse = vline < active_h - 1 && !MODE4_IM2(v) &&
++                      ((index == 1 && (value & 0x40) && !(old & 0x40) && redraw) ||
++                       (index == 5 && gvdp_display_enabled(v) && off <= 860));
++        v->reg[index] = old;
++        if (reparse) {
++            v->reg[index] = value;
++            sprite_parse(v, vline + 1);
++            v->reg[index] = old;
++        }
++    }
++    if (index == 1 && ((v->reg[1] ^ value) & 0x40)) {
++        /* Display toggled: a change past cycle 860 of an active line takes
++         * effect at the pixel it reaches (H40: 8, H32: 10 master cycles per
++         * pixel, 16 pixels of left border already elapsed). */
++        uint64_t m = tf4_master_now() % (262ull * 3420ull);
++        int active_h = gvdp_screen_height(v);
++        int vline = (int)((m / 3420u + (uint64_t)active_h) % 262u);
++        int off = (int)(m % 3420u), w = gvdp_screen_width(v);
++        if (vline < active_h && off > 860) {
++            int px = (off - 860) / (MODE4_H40(v) ? 8 : 10) + 16;
++            int on = (value & 0x40) != 0;
++            v->mid_line = (int16_t)vline;
++            if (px < w) {
++                v->mid_from = (int16_t)(on ? 0 : px);
++                v->mid_to = (int16_t)(on ? px : w);
++                v->mid_force_on = (uint8_t)!on;
++            } else {
++                /* Past the visible pixels: the line keeps its old state, as
++                 * the reference already drew it (no sprite re-parse either). */
++                v->mid_from = v->mid_to = (int16_t)w;
++                v->mid_force_on = (uint8_t)(on ? 2 : 1);
++            }
++        }
++    }
+     if (index < GVDP_NUM_REGISTERS) v->reg[index] = value;
+ }
+ 
+@@ -376,6 +512,7 @@ void gvdp_write_control(GVDP *v, uint16_t value)
+ 
+ void gvdp_write_data(GVDP *v, uint16_t value)
+ {
++    data_bus_write(v,value);
+     v->control_pending = 0;
+     evt_push(v, GVDP_EVT_DATA, v->code, v->address, value, REG_AUTOINC(v), 0, 0,
+              v->dma_fill_pending ? GVDP_SKIP_FILL_TRIGGER : 0);
+@@ -396,7 +533,7 @@ uint16_t gvdp_read_data(GVDP *v)
+     v->control_pending = 0;
+     switch (v->code & 0x0F) {
+         case CODE_CRAM_READ:
+-            out = v->cram[(v->address >> 1) & (GVDP_CRAM_ENTRIES - 1)];
++            out = v->cram[(v->address >> 1) & (GVDP_CRAM_ENTRIES - 1)] | (v->data_fifo[v->data_fifo_next]&0xf111u);
+             break;
+         case CODE_VSRAM_READ: {
+             unsigned idx = (v->address >> 1);
+@@ -416,7 +553,7 @@ uint16_t gvdp_peek_data(const GVDP *v)
+ {
+     switch (v->code & 0x0F) {
+         case CODE_CRAM_READ:
+-            return v->cram[(v->address >> 1) & (GVDP_CRAM_ENTRIES - 1)];
++            return v->cram[(v->address >> 1) & (GVDP_CRAM_ENTRIES - 1)] | (v->data_fifo[v->data_fifo_next]&0xf111u);
+         case CODE_VSRAM_READ: {
+             unsigned idx = (v->address >> 1);
+             return (idx < GVDP_VSRAM_ENTRIES) ? v->vsram[idx] : 0;
+@@ -435,7 +572,7 @@ uint16_t gvdp_peek_status(const GVDP *v)
+     if (v->sprite_collision) s |= 0x0020;
+     if (v->in_vblank)        s |= 0x0008;
+     if (v->in_hblank)        s |= 0x0004;
+-    if (v->dma_active)       s |= 0x0002;
++    if (v->dma_active || tf4_master_now()<fill_busy_until) s |= 0x0002;
+     return s;
+ }
+ 
+@@ -443,47 +580,125 @@ uint16_t gvdp_read_control(GVDP *v)
+ {
+     /* Reading the control port resets the write FSM and clears the V-int flag. */
+     v->control_pending = 0;
++    extern unsigned tf4_read_strobe(void);
++    unsigned phase=(unsigned)((tf4_master_now()+tf4_read_strobe())%3420u);
+     uint16_t s = 0x3400;                 /* open-bus pattern in the high bits  */
+     s |= 0x0200;                         /* FIFO empty                         */
+     if (v->vint_pending)     s |= 0x0080;
+     if (v->sprite_overflow)  s |= 0x0040;
+     if (v->sprite_collision) s |= 0x0020;
+-    if (v->in_vblank)        s |= 0x0008;
+-    if (v->in_hblank)        s |= 0x0004;
+-    if (v->dma_active)       s |= 0x0002;
+-    v->vint_pending = 0;
++    if (v->in_vblank || !MODE2_DISPLAY_ON(v))        s |= 0x0008;
++    if (MODE4_H40(v) ? (phase>=228 && phase<872) : (phase>=280 && phase<860))        s |= 0x0004;
++    if (v->dma_active || tf4_master_now()+tf4_read_strobe()<fill_busy_until) s |= 0x0002;
+     /* Advance a phantom H-blank between status reads so 68K routines that pace
+      * on the H-blank flag (e.g. Sonic 1's SEGA-chant DAC feeder, which polls
+      * $C00004 bit 2 between samples) make progress under our per-whole-line
+      * renderer instead of spinning forever. */
+-    v->in_hblank ^= 1;
++    v->sprite_collision = v->sprite_overflow = 0;
+     return s;
+ }
+ 
+ uint16_t gvdp_read_hv_counter(const GVDP *v)
+ {
+-    /* Approximate: V counter in the high byte, H counter low. Refined during
+-     * raster-timing validation. */
+-    return (uint16_t)(((v->scanline & 0xFF) << 8) | (v->in_hblank ? 0x00 : 0x80));
++    extern unsigned tf4_beam_master(void);
++    unsigned tick=tf4_beam_master(), h;
++    if (!MODE4_H40(v)) {
++        h=0x85+tick/20;
++        if (h>0x93) h+=0x55;
++    } else {
++        /* H40 switches dot-clock rate during horizontal sync. */
++        static const unsigned char sync_widths[]={
++            8,8,16,17,20,20,20,18,20,20,20,19,19,20,20,20,18,20,20,20,17
++        };
++        if (tick<272) h=0xa5+tick/16;
++        else {
++            tick-=272;
++            h=0xb6;
++            unsigned i=0;
++            while(i<sizeof(sync_widths) && tick>=sync_widths[i]) {
++                tick-=sync_widths[i++];
++                h=h==0xb6 ? 0xe4 : h+1;
++            }
++            if (i==sizeof(sync_widths)) h+=tick/16;
++        }
++    }
++    /* The line counter advances exactly at the line boundary (the reference
++     * core's V counter), not when the scheduler gets to the next line. */
++    unsigned vertical=(unsigned)((tf4_master_now()%(262ull*3420ull))/3420u
++                                 +(uint64_t)gvdp_screen_height(v))%262u;
++    if(vertical>0xea) vertical-=262;
++    return (uint16_t)((vertical<<8)|(h&255));
++
+ }
+ 
+ /* ---- Per-scanline timing -------------------------------------------------- */
++/* Sprite lists are built one line ahead, at the start of the previous line
++ * (the last blanking line for line 0), as on the reference core: sprite Y,
++ * size and link come from the internal cache, name/attributes and X from VRAM
++ * as they stand then. Lists are double-buffered by line parity and kept when
++ * the display is off at parse time (the next use then repeats a stale list).
++ * The 17th/21st sprite on a line sets the overflow flag and ends the list. */
++typedef struct { uint16_t attr, x; uint8_t yoff, size, link; } GSprObj;
++static GSprObj s_obj[2][20];
++static int s_obj_count[2];
++static void sprite_parse(GVDP *v, int target)
++{
++    int h40 = MODE4_H40(v);
++    uint16_t base_mask = h40 ? 0xFC00u : 0xFE00u;
++    uint16_t sat = (uint16_t)((REG_SPRITE_NT(v) << 9) & base_mask);
++    int max = h40 ? 20 : 16, entries = h40 ? 80 : 64, total = entries;
++    int vline = target + 0x80, link = 0, count = 0;
++    GSprObj *o = s_obj[target & 1];
++    do {
++        const uint8_t *q = &v->sat_cache[(link * 8) & 0x3FF];
++        int ypos = ((q[0] << 8) | q[1]) & 0x1FF;
++        if (vline >= ypos) {
++            int size = q[2], height = 8 + ((size & 3) << 3), yo = vline - ypos;
++            if (yo < height) {
++                if (count == max) { v->sprite_overflow = 1; break; }
++                uint16_t e = (uint16_t)(sat + link * 8);
++                o[count].attr = vram_read_word(v, (uint16_t)(e + 4));
++                o[count].x = vram_read_word(v, (uint16_t)(e + 6));
++                o[count].yoff = (uint8_t)yo;
++                o[count].size = (uint8_t)(size & 0x0F);
++                o[count].link = (uint8_t)link;
++                ++count;
++            }
++        }
++        link = q[3] & 0x7F;
++        if (link == 0 || link >= entries) break;
++    } while (--total);
++    s_obj_count[target & 1] = count;
++}
++
+ unsigned gvdp_begin_scanline(GVDP *v, int line)
+ {
+     unsigned irq = 0;
++    if (v->mid_line != line) v->mid_line = -1;   /* never carries to another line */
+     int active_h = gvdp_screen_height(v);
++    if (gvdp_display_enabled(v) && !MODE4_IM2(v)) {
++        if (line == 261) sprite_parse(v, 0);
++        else if (line < active_h - 1) sprite_parse(v, line + 1);
++    }
+ 
++    if (line == 0) ws_decide_sprites(v);
+     v->scanline = (uint16_t)line;
++    memcpy(s_vsram_line, v->vsram, sizeof s_vsram_line);
++    s_vsram_line_valid = 1;
+ 
+     if (line < active_h) {
+         /* H-int counter: reloads with reg[10] and fires when it underflows. */
+         if (v->hint_counter == 0) {
+             v->hint_counter = REG_HINT_RATE(v);
+-            if (MODE1_HINT_ON(v)) irq |= GVDP_IRQ_HBLANK;
++            /* Pending even while disabled: enabling it later raises it. */
++            irq |= GVDP_IRQ_HBLANK;
+         } else {
+             v->hint_counter--;
+         }
+     } else {
++        /* The first blanking line still fires an H-int when the counter has
++         * run out (the reference core checks it there before reloading). */
++        if (line == active_h && v->hint_counter == 0) irq |= GVDP_IRQ_HBLANK;
+         v->hint_counter = REG_HINT_RATE(v);
+         if (line == active_h) {        /* entering vblank                     */
+             v->in_vblank = 1;
+@@ -491,7 +706,7 @@ unsigned gvdp_begin_scanline(GVDP *v, int line)
+             if (MODE2_VINT_ON(v)) irq |= GVDP_IRQ_VBLANK;
+         }
+     }
+-    if (line == 0) v->in_vblank = 0;
++    if (line == 261 || line == 0) v->in_vblank = 0;
+     return irq;
+ }
+ 
+@@ -631,6 +846,273 @@ void gvdp_set_ws_canvas(int canvas_w)
+ /* Pillarbox bar colour: 0 = per-scanline backdrop (seamless), 1 = black. */
+ static int s_ws_bar_black = 0;
+ void gvdp_set_ws_bar_black(int black) { s_ws_bar_black = black ? 1 : 0; }
++int gvdp_ws_content_extra(const GVDP *v)
++{
++    return clamp_ws_extra(gvdp_screen_width(v));
++}
++
++static int s_ws_onscreen_only = 0;
++void gvdp_set_ws_onscreen_only(int on) { s_ws_onscreen_only = on ? 1 : 0; }
++
++static GVDPCenterSprite s_ws_center_sprite;
++void gvdp_set_ws_center_sprite_filter(GVDPCenterSprite filter) { s_ws_center_sprite = filter; }
++
++
++/* Diagnostic: output rows whose left/right margins onscreen_only blacked out
++ * since the last call (gvdp_ws_take_blank_rows). */
++static unsigned s_ws_blank_rows_l, s_ws_blank_rows_r;
++/* Output rows covered by a vertical window band (a HUD bar) since the last
++ * gvdp_ws_take_window_rows; counted whenever onscreen_only is on. */
++static unsigned s_ws_window_rows, s_ws_empty_rows;
++/* Output rows with an empty (nothing drawn) margin since the last call. */
++unsigned gvdp_ws_take_empty_rows(void) { unsigned n = s_ws_empty_rows; s_ws_empty_rows = 0; return n; }
++/* Margin probe: on every 8th line, whether the planes would draw anything in
++ * a 96-pixel margin beside the authentic screen, whether or not the frame is
++ * widened (so a host can decide the next frame). Cell granularity; reads
++ * name-table entries and pattern rows only. */
++static unsigned s_ws_probe_lines, s_ws_probe_empty;
++void gvdp_ws_take_probe(unsigned *empty, unsigned *lines)
++{
++    if (empty) *empty = s_ws_probe_empty;
++    if (lines) *lines = s_ws_probe_lines;
++    s_ws_probe_empty = s_ws_probe_lines = 0;
++}
++static int ws_probe_plane_empty(const GVDP *v, uint16_t base, int wt, int ht, int px, int n, int py)
++{
++    py &= ht * 8 - 1;
++    uint16_t row_base = (uint16_t)(base + (py >> 3) * wt * 2);
++    for (int c = 0; c < n; c += 8) {
++        int x = (px + c) & (wt * 8 - 1);
++        uint16_t e = vram_read_word(v, (uint16_t)(row_base + (x >> 3) * 2));
++        int fy = py & 7; if (e & 0x1000) fy ^= 7;
++        uint16_t pa = (uint16_t)((e & 0x7ff) * 32 + fy * 4);
++        if (v->vram[pa] | v->vram[(uint16_t)(pa + 1)] | v->vram[(uint16_t)(pa + 2)] | v->vram[(uint16_t)(pa + 3)])
++            return 0;
++    }
++    return 1;
++}
++static void ws_probe_line(const GVDP *v, int rline, int w, uint16_t base_a, uint16_t base_b,
++                          int wt, int ht, int hs_a, int hs_b, int vs_a, int vs_b)
++{
++    if (!s_ws_onscreen_only || (rline & 7) != 4) return;
++    int left = ws_probe_plane_empty(v, base_a, wt, ht, -96 - hs_a, 96, rline + vs_a) &&
++               ws_probe_plane_empty(v, base_b, wt, ht, -96 - hs_b, 96, rline + vs_b);
++    int right = ws_probe_plane_empty(v, base_a, wt, ht, w - hs_a, 96, rline + vs_a) &&
++                ws_probe_plane_empty(v, base_b, wt, ht, w - hs_b, 96, rline + vs_b);
++    ++s_ws_probe_lines;
++    s_ws_probe_empty += (unsigned)(left || right);
++}
++
++/* onscreen_only sprites in the margins, decided once per frame from the whole
++ * sprite table. The VDP decodes 9 X bits, so a sprite in a margin may be a
++ * real object there or the wrapped copy of one 512 pixels away (beyond the
++ * opposite margin); the table alone cannot tell them apart. Shown:
++ *  - sprites touching the authentic screen;
++ *  - margin sprites within 8 pixels of a shown sprite, repeatedly (the rest
++ *    of a multi-sprite boss or object);
++ *  - margin sprites continuing a previous rectangle with the same pattern,
++ *    or a uniquely matching rectangle through an animation change.
++ *    Unconnected sprites that sit still for 60 frames are treated as parked.
++ * Anything else in a margin appeared there from nowhere (a wrapped copy, a
++ * parked object) and stays hidden. */
++typedef struct {
++    int x, y, w, h;
++    uint16_t attr, still;
++    uint8_t size;
++} WsSpr;
++static uint8_t s_ws_show[128];
++static int s_ws_show_valid;
++typedef struct { WsSpr entries[80]; int count; } WsSpriteHistory;
++/* Keep spatial attachment and the stationary timer independent of animation
++ * inference. Newly recognized sprites must not change when an existing
++ * multipart object loses its established visibility. */
++static WsSpriteHistory s_ws_exact_history, s_ws_animated_history;
++static int ws_near(const WsSpr *a, const WsSpr *b, int gap)
++{
++    return a->x < b->x + b->w + gap && b->x < a->x + a->w + gap &&
++           a->y < b->y + b->h + gap && b->y < a->y + a->h + gap;
++}
++/* SAT links are packed in draw order and can change when unrelated objects
++ * enter or leave. Match rectangles in signed coordinates so a jump across the
++ * 9-bit wrap cannot inherit continuity from the opposite edge. */
++static int ws_sprite_distance(const WsSpr *now, const WsSpr *prev, int limit)
++{
++    if (now->size != prev->size) return -1;
++    int dx = abs(now->x - prev->x), dy = abs(now->y - prev->y);
++    return dx <= limit && dy <= limit ? dx + dy : -1;
++}
++
++static void ws_inherit_sprite(WsSpr *now, const WsSpr *prev, uint8_t *shown)
++{
++    if (*shown) return;
++    unsigned still = now->x == prev->x && now->y == prev->y ? prev->still + 1u : 0u;
++    if (still < 60) { *shown = 2; now->still = (uint16_t)still; }
++}
++
++static void ws_track_sprites(WsSpr *s, int n, const uint8_t *vis, uint8_t *shown,
++                             WsSpriteHistory *history, int match_animation)
++{
++    uint8_t exact_now[80] = {0}, exact_prev[80] = {0};
++    for (int i = 0; i < n; ++i) {
++        if (!vis[i]) continue;
++        const WsSpr *match = NULL;
++        for (int j = 0; j < history->count; ++j) {
++            const WsSpr *prev = &history->entries[j];
++            if (((s[i].attr ^ prev->attr) & 0x07FF) ||
++                ws_sprite_distance(&s[i], prev, 16) < 0) continue;
++            exact_prev[j] = 1;
++            if (!match) match = prev;
++            if (!match_animation) break;
++        }
++        if (match) {
++            exact_now[i] = 1;
++            ws_inherit_sprite(&s[i], match, &shown[i]);
++        }
++    }
++
++    if (match_animation) {
++        /* A pattern change may borrow history only from a unique closest match in
++         * both directions, and never from a sprite still present as the old
++         * pattern. This preserves the existing treatment of duplicate projectiles
++         * while rejecting ambiguous new animation matches. */
++        int best_prev[80], best_now[80], best_dist[80];
++        for (int j = 0; j < history->count; ++j) {
++            best_now[j] = -1;
++            best_dist[j] = 100;
++        }
++        for (int i = 0; i < n; ++i) {
++            best_prev[i] = -1;
++            if (!vis[i] || exact_now[i]) continue;
++            int distance = 100;
++            for (int j = 0; j < history->count; ++j) {
++                const WsSpr *prev = &history->entries[j];
++                if (exact_prev[j] || ((s[i].attr ^ prev->attr) & 0xE000)) continue;
++                int candidate = ws_sprite_distance(&s[i], prev, 12);
++                if (candidate < 0 || !ws_near(&s[i], prev, 0)) continue;
++                if (candidate == distance) best_prev[i] = -1;
++                if (candidate < distance) { distance = candidate; best_prev[i] = j; }
++                if (candidate == best_dist[j]) best_now[j] = -1;
++                if (candidate < best_dist[j]) { best_dist[j] = candidate; best_now[j] = i; }
++            }
++        }
++        for (int i = 0; i < n; ++i) {
++            int j = best_prev[i];
++            if (j >= 0 && best_now[j] == i)
++                ws_inherit_sprite(&s[i], &history->entries[j], &shown[i]);
++        }
++    }
++
++    /* Grow attached components from visibility in this history. */
++    for (int changed = 1; changed; ) {
++        changed = 0;
++        for (int i = 0; i < n; ++i) {
++            if (!vis[i] || shown[i] == 1) continue;
++            for (int j = 0; j < n; ++j) {
++                if (j == i || !shown[j] || !ws_near(&s[i], &s[j], 8)) continue;
++                if (shown[j] == 1 || !shown[i]) {
++                    shown[i] = 1;
++                    s[i].still = 0;
++                    changed = 1;
++                }
++                break;
++            }
++        }
++    }
++
++    history->count = 0;
++    for (int i = 0; i < n; ++i)
++        if (shown[i]) history->entries[history->count++] = s[i];
++}
++
++static void ws_decide_sprites(const GVDP *v)
++{
++    int w = gvdp_screen_width(v), e = clamp_ws_extra(w);
++    s_ws_show_valid = 0;
++    if (!s_ws_onscreen_only || e <= 0 || MODE4_IM2(v)) {
++        s_ws_exact_history.count = s_ws_animated_history.count = 0;
++        return;
++    }
++    int h40 = MODE4_H40(v), entries = h40 ? 80 : 64;
++    uint16_t base_mask = h40 ? 0xFC00u : 0xFE00u;
++    uint16_t sat = (uint16_t)((REG_SPRITE_NT(v) << 9) & base_mask);
++    WsSpr s[80]; uint8_t idx[80], vis[80], shown[80]; int n = 0, link = 0;
++    memset(s_ws_show, 0, sizeof s_ws_show);
++    for (int guard = 0; guard < entries; ++guard) {
++        const uint8_t *q = &v->sat_cache[(link * 8) & 0x3FF];
++        uint16_t ent = (uint16_t)(sat + link * 8);
++        int y = (((q[0] << 8) | q[1]) & 0x1FF) - 128, sz = q[2] & 0x0F;
++        int x = (vram_read_word(v, (uint16_t)(ent + 6)) & 0x1FF) - 128;
++        s[n].x = x; s[n].y = y; s[n].w = (((sz >> 2) & 3) + 1) * 8; s[n].h = ((sz & 3) + 1) * 8;
++        s[n].attr = vram_read_word(v, (uint16_t)(ent + 4)); s[n].size = (uint8_t)sz; s[n].still = 0;
++        idx[n] = (uint8_t)link;
++        /* Center-only overlays do not anchor other sprites in the margins. */
++        vis[n] = (!s_ws_center_sprite || !s_ws_center_sprite(s[n].attr, s[n].size)) &&
++                 y + s[n].h > 0 && y < 240 && x + s[n].w > -e && x < w + e;
++        shown[n] = vis[n] && x + s[n].w > 0 && x < w;
++        ++n;
++        link = q[3] & 0x7F;
++        if (link == 0 || link >= entries) break;
++    }
++    WsSpr exact[80];
++    uint8_t exact_shown[80];
++    memcpy(exact, s, n * sizeof(*exact));
++    memcpy(exact_shown, shown, n * sizeof(*exact_shown));
++    ws_track_sprites(exact, n, vis, exact_shown, &s_ws_exact_history, 0);
++    ws_track_sprites(s, n, vis, shown, &s_ws_animated_history, 1);
++    for (int i = 0; i < n; ++i) {
++        if (!shown[i]) shown[i] = exact_shown[i];
++        if (shown[i]) s_ws_show[idx[i]] = 1;
++    }
++#if defined(GENESIS_HEADLESS) && !defined(__wasm__)
++    /* Headless replay evidence. Attributes include palette, priority and flip. */
++    static int log_init;
++    static FILE *log;
++    if (!log_init) {
++        const char *path = getenv("TF4_SAT_LOG");
++        if (path) log = fopen(path, "w");
++        log_init = 1;
++    }
++    if (log) {
++        extern uint32_t genesis_sim_tick_count(void);
++        for (int i = 0; i < n; ++i) {
++            const WsSpr *sprite = &s[i];
++            fprintf(log, "%u,%u,%d,%d,%u,%u,%u,%u\n",
++                    genesis_sim_tick_count() + 1, idx[i], sprite->x, sprite->y,
++                    sprite->attr, sprite->size, vis[i], shown[i]);
++        }
++    }
++#endif
++    s_ws_show_valid = 1;
++}
++unsigned gvdp_ws_take_window_rows(void) { unsigned n = s_ws_window_rows; s_ws_window_rows = 0; return n; }
++/* A margin segment where no plane cell and no sprite is opaque shows only the
++ * backdrop. Counted for diagnostics; it is drawn as the backdrop, as on the
++ * authentic screen (blackening it drew black lines wherever a stage shows
++ * its backdrop colour through transparent tiles). */
++static int ws_margin_empty(const uint8_t *a, const uint8_t *b, const uint8_t *spr, int from, int n)
++{
++    for (int i = from; i < from + n; ++i)
++        if ((a[i] & 0x40) || (b[i] & 0x40) || spr[i]) return 0;
++    return 1;
++}
++void gvdp_ws_take_blank_rows(unsigned *left, unsigned *right)
++{
++    if (left) *left = s_ws_blank_rows_l;
++    if (right) *right = s_ws_blank_rows_r;
++    s_ws_blank_rows_l = s_ws_blank_rows_r = 0;
++}
++
++/* Does the window plane cover the left (col 0) / right (col w-1) edge of this
++ * raster line? Margins beside such edges have no level to show. */
++static void ws_window_edges(const GVDP *v, int rline, int w, int *left, int *right)
++{
++    unsigned wx = REG_WINDOW_X(v), wy = REG_WINDOW_Y(v);
++    int window_x = (int)(wx & 0x1F) * 16, window_y = (int)(wy & 0x1F) * 8;
++    int vertical = (wy & 0x80) ? (rline >= window_y) : (rline < window_y);
++    int from_right = (wx & 0x80) != 0;
++    *left  = vertical || (!from_right && window_x > 0);
++    *right = vertical || (from_right && window_x < w);
++}
+
+ /* Widescreen Plane-B diagnostic (GENESIS_WS_BGDIAG): force Plane B's horizontal
+  * scroll to a single constant (line-0) value on every scanline — removing the
+@@ -686,37 +1168,77 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+     static uint8_t drawn[GVDP_MAX_WIDTH];
+     memset(drawn, 0, (size_t)total);
+ 
+-    int link = 0, on_line = 0, pixels_budget = total;
+-
+-    for (int n = 0; n < max_sprites; n++) {
+-        uint16_t e = (uint16_t)(sat + link * 8);
+-        int y      = (vram_read_word(v, e) & 0x3FF) - (im2 ? 256 : 128);
+-        uint8_t sz = v->vram[(uint16_t)(e + 2)];
++    int w_auth = gvdp_screen_width(v);
++    int strict = s_ws_onscreen_only && total > w_auth;
++    int link = 0, on_line = 0, pixels_budget = strict ? w_auth : total;
++    /* Sprite masking and the per-line pixel limit, as the reference core
++     * renders them: an x=0 sprite masks the rest of the line only after a
++     * sprite with x!=0 (or when the previous line hit the full pixel limit);
++     * masked sprites still count pixels; the sprite that crosses the limit
++     * is cut at it. */
++    static int s_spr_mask_armed = 0;
++    int pixelcount = 0, masked = 0;
++
++    /* Interlace mode 2 keeps the live table scan; otherwise the parsed list. */
++    GSprObj live[20];
++    const GSprObj *list = s_obj[line & 1];
++    int count = s_obj_count[line & 1];
++    if (im2) {
++        count = 0;
++        for (int n = 0; n < max_sprites; n++) {
++            uint16_t e = (uint16_t)(sat + link * 8);
++            int y = (vram_read_word(v, e) & 0x3FF) - 256;
++            uint8_t sz = v->vram[(uint16_t)(e + 2)];
++            int next = v->vram[(uint16_t)(e + 3)] & 0x7F;
++            int height = ((sz & 3) + 1) << cell_h_shift;
++            if (line >= y && line < y + height) {
++                if (++on_line > max_per_line && !s_unlimited_sprites) { v->sprite_overflow = 1; break; }
++                if (count < 20) {
++                    live[count].attr = vram_read_word(v, (uint16_t)(e + 4));
++                    live[count].x = vram_read_word(v, (uint16_t)(e + 6));
++                    live[count].yoff = (uint8_t)(line - y);
++                    live[count].size = sz;
++                    live[count].link = (uint8_t)link;
++                    ++count;
++                }
++            }
++            if (next == 0) break;
++            link = next;
++        }
++        list = live;
++    }
++    for (int k = 0; k < count; k++) {
++        uint8_t sz = list[k].size;
+         unsigned pattern_bytes;
+         const uint8_t *patterns=gvdp_sprite_patterns(sz,&pattern_bytes);
+         int hsz    = ((sz >> 2) & 3) + 1;     /* width  in cells (1..4)        */
+         int vsz    = (sz & 3) + 1;            /* height in cells (1..4)        */
+         int height = vsz << cell_h_shift;
+-        int next   = v->vram[(uint16_t)(e + 3)] & 0x7F;
+-
+-        if (line >= y && line < y + height) {
+-            if (++on_line > max_per_line && !s_unlimited_sprites) { v->sprite_overflow = 1; break; }
+-
+-            uint16_t attr = vram_read_word(v, (uint16_t)(e + 4));
+-            /* 10-bit sprite X (was 0x1FF). The centered widescreen view needs
+-             * sprite X up to ~512 at the right edge; with a 9-bit mask that
+-             * wraps to ~0 and renders off the left, leaving wide objects drawn
+-             * partially as they scroll in. Reading 10 bits lets off-edge pieces
+-             * clip cleanly (screen_x >= total below). Authentic 4:3 never sets
+-             * bit 9 (max sprite X ~480), so this is identical there. The game's
+-             * BuildSprites/Render_Sprites must likewise mask to $3FF in
+-             * widescreen so the high bit survives to the sprite table. */
+-            int xword     = vram_read_word(v, (uint16_t)(e + 6)) & 0x3FF;
++        int yoff   = list[k].yoff;
++        {
++            uint16_t attr = list[k].attr;
++            /* The VDP decodes 9 X bits: games may leave bit 9 set and still
++             * expect the sprite on screen. Only a widened canvas reads a
++             * 10th bit, for objects placed beyond the authentic edge. */
++            int xword     = list[k].x & (total > w_auth && !strict ? 0x3FF : 0x1FF);
+             int screen_x  = xword - 128 + offset;  /* +offset: center in the output canvas */
+ 
+-            /* Sprite masking: an x==0 sprite after another on-line sprite
+-             * masks the rest of the line. */
+-            if (xword == 0 && on_line > 1) break;
++            if (xword) s_spr_mask_armed = 1;
++            else if (s_spr_mask_armed) masked = 1;
++            pixelcount += hsz * 8;
++            int draw_cells = hsz;
++            if (!s_unlimited_sprites && pixelcount > pixels_budget)
++                draw_cells -= (pixelcount - pixels_budget) >> 3;
++            if (masked) draw_cells = 0;
++            /* The frame snapshot can filter offscreen candidates, but the
++             * live line list always owns sprites crossing the authentic edge. */
++            int crosses_center = screen_x < offset + w_auth && screen_x + hsz * 8 > offset;
++            int center_only = strict && s_ws_center_sprite && s_ws_center_sprite(attr, sz & 0xF);
++            int clip_l = center_only ? offset : 0;
++            int clip_r = center_only ? offset + w_auth : total;
++            if (strict && !crosses_center &&
++                (center_only || !s_ws_show_valid || !s_ws_show[list[k].link & 0x7F]))
++                draw_cells = 0;
+ 
+             int tile = attr & 0x07FF;
+             int pal  = (attr >> 13) & 0x3;
+@@ -725,7 +1247,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+             int vf   = (attr & 0x1000) != 0;
+             int width = hsz * 8;
+ 
+-            int iy = vf ? (height - 1 - (line - y)) : (line - y);
++            int iy = vf ? (height - 1 - yoff) : yoff;
+             int celly = iy >> cell_h_shift, fy = iy & ((1 << cell_h_shift) - 1);
+ 
+ #if GENESIS_BATCHED_PLANES
+@@ -736,7 +1258,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+             /* Resolve sprite cell/row addresses once per eight output pixels.
+              * VRAM is stable during this scanline call; no persistent cache or
+              * invalidation/state migration is involved. */
+-            for (int cell = 0; cell < hsz; ++cell) {
++            for (int cell = 0; cell < draw_cells; ++cell) {
+                 int cellx = hf ? hsz - 1 - cell : cell;
+                 int tileno = (tile + cellx * vsz + celly) & 0x07ff;
+                 unsigned pattern_address=(unsigned)tileno*tile_bytes+(unsigned)fy*4u;
+@@ -751,10 +1273,14 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+                 unsigned visible=0;
+                 for (int fx = 0; fx < 8; ++fx) {
+                     int sx = screen_x + cell * 8 + fx;
+-                    if (sx < 0 || sx >= total) continue;
++                    if (sx < clip_l || sx >= clip_r) continue;
+                     int nib = (bits >> (28 - (fx ^ (hf ? 7 : 0)) * 4)) & 15;
+                     if (!nib) continue;
+-                    if (drawn[sx]) { v->sprite_collision = 1; continue; }
++                    if (drawn[sx]) {
++                        if (!strict || (sx >= offset && sx < offset + w_auth))
++                            v->sprite_collision = 1;
++                        continue;
++                    }
+                     if (!ext && sh_mode && pal == 3 && nib == 14) {
+                         s_spr_hilite_op[sx] = 1;
+                         if(hd)gvdp_hd_operator((unsigned)sx,1,(unsigned)pri);
+@@ -782,9 +1308,9 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+             }
+ #if !GENESIS_BATCHED_PLANES
+             } else {
+-            for (int lx = 0; lx < width; lx++) {
++            for (int lx = 0; lx < draw_cells * 8; lx++) {
+                 int sx = screen_x + lx;
+-                if (sx < 0 || sx >= total) continue;
++                if (sx < clip_l || sx >= clip_r) continue;
+                 int ix = hf ? (width - 1 - lx) : lx;
+                 int cellx = ix >> 3, fx = ix & 7;
+                 int tileno = (tile + cellx * vsz + celly) & 0x07FF;
+@@ -795,7 +1321,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+                 int nib = (fx & 1) ? (byte & 0x0F) : (byte >> 4);
+                 if (nib == 0) continue;            /* transparent             */
+
+-                if (drawn[sx]) { v->sprite_collision = 1; continue; } /* first wins */
++                if (drawn[sx]) {
++                    if (!strict || (sx >= offset && sx < offset + w_auth))
++                        v->sprite_collision = 1;
++                    continue;
++                }
+
+                 int ext=gvdp_sprite_palette_line(sz,(unsigned)tileno,(unsigned)pal);
+                 if (!ext && sh_mode && pal == 3 && nib == 14) {        /* highlight op */
+@@ -812,13 +1342,15 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+             }
+ #endif
+             }
+-            pixels_budget -= width;
+-            if (pixels_budget <= 0 && !s_unlimited_sprites) { v->sprite_overflow = 1; break; }
++            if (pixelcount >= pixels_budget && !s_unlimited_sprites) {
++                v->sprite_overflow = 1;
++                s_spr_mask_armed = pixelcount >= total;  /* carries to the next line */
++                return;
++            }
+         }
+ 
+-        if (next == 0) break;     /* link 0 terminates the list */
+-        link = next;
+     }
++    s_spr_mask_armed = 0;
+ }
+ 
+ void gvdp_evaluate_scanline(GVDP *v, int line)
+@@ -982,6 +1514,7 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
+ 
+ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+ {
++    const uint16_t *VSL = s_vsram_line_valid ? s_vsram_line : v->vsram;
+     /* These providers can publish private art/palettes or invoke arbitrary
+      * host drawing. The original path owns them until they supply an explicit
+      * immutable capture contract. No callback/status work has run on rejection. */
+@@ -999,6 +1532,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+     row->shadow_mode=(uint8_t)(MODE4_SHI(v)!=0);
+     row->diagnostic=(uint8_t)(s_ws_bgdiag!=0);
+     row->private_planes=0;
++    row->blank_left=row->blank_right=0;
+     row->diag_offset=row->diag_mask=0;
+     if(presented)for(unsigned i=0;i<GVDP_HOST_PALETTE_SIZE;++i)row->host_palette[i]=0xFF000000u;
+     gvdp_hd_begin_row(v,(unsigned)line,row->width,row->start,row->count,
+@@ -1018,11 +1552,19 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+     int hs_a=vram_read_word(v,(uint16_t)(hbase+hidx*4))&1023;
+     int hs_b=vram_read_word(v,(uint16_t)(hbase+(s_ws_bgdiag?0:hidx)*4+2))&1023;
+     int two_cell=(REG_MODE3(v)&4)!=0,vs_mask=im2?2047:1023;
+-    int full_a=v->vsram[0]&vs_mask,full_b=v->vsram[1]&vs_mask;
++    int full_a=VSL[0]&vs_mask,full_b=VSL[1]&vs_mask;
+     unsigned wx=REG_WINDOW_X(v),wy=REG_WINDOW_Y(v);
+     int window_x=(wx&31)*16,window_y=(wy&31)*8;
+     int right=(wx&128)!=0,vertical=(wy&128)?rline>=window_y:rline<window_y;
++    if(s_ws_onscreen_only && vertical) ++s_ws_window_rows;
++    if(!im2) ws_probe_line(v,rline,w,base_a,base_b,wt,ht,hs_a,hs_b,full_a,full_b);
+     row->diag_mask=(unsigned)(wt*8-1);row->diag_offset=offset+(unsigned)hs_b;
++    if(s_ws_onscreen_only && extra>0) {
++        int bl,br;ws_window_edges(v,rline,w,&bl,&br);
++        s_ws_blank_rows_l+=(unsigned)bl;s_ws_blank_rows_r+=(unsigned)br;
++        row->blank_left=(uint16_t)(bl?extra:0);row->blank_right=(uint16_t)(br?extra:0);
++        if((bl||br)&&gvdp_hd_capturing())gvdp_hd_ineligible();
++    }
+     gvdp_hd_set_diagnostic(row->diagnostic,row->diag_offset,row->diag_mask);
+ 
+     sprite_render_line(v,line,(int)row->width,(int)offset);
+@@ -1058,8 +1600,8 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+         int n=boundary-x,va=full_a,vb=full_b;
+         if(two_cell) {
+             int xc=x<0?0:x>=w?w-1:x,col=(xc>>4)*2;
+-            va=v->vsram[col%GVDP_VSRAM_ENTRIES]&vs_mask;
+-            vb=v->vsram[(col+1)%GVDP_VSRAM_ENTRIES]&vs_mask;
++            va=VSL[col%GVDP_VSRAM_ENTRIES]&vs_mask;
++            vb=VSL[(col+1)%GVDP_VSRAM_ENTRIES]&vs_mask;
+         }
+         int horizontal=right?x>=window_x:x<window_x;
+         if(x>=0 && x<w && (horizontal||vertical))
+@@ -1068,6 +1610,12 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+         fetch_plane_span(v,row->plane_b+xo,row->private_planes?row->plane_b_private+xo:NULL,n,base_b,wt,ht,x-hs_b,line+vb,im2,1,(unsigned)xo);
+         x+=n;xo+=n;
+     }
++    if(s_ws_onscreen_only && extra>0) {
++        unsigned re=end-(unsigned)extra;
++        int el=ws_margin_empty(row->plane_a,row->plane_b,row->opaque,(int)row->start,extra);
++        int er=ws_margin_empty(row->plane_a,row->plane_b,row->opaque,(int)re,extra);
++        s_ws_empty_rows+=(unsigned)(el||er);   /* diagnostic only */
++    }
+     gvdp_hd_end_row();return (int)row->width;
+ }
+ int gvdp_capture_scanline(GVDP *v,int line,GVDPRasterRow *row)
+@@ -1094,6 +1642,8 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+         if(row->diagnostic)for(unsigned x=start;x<start+row->count;++x)
+             if(out[x]<GVDP_HOST_PALETTE_BASE && !((x-row->diag_offset)&row->diag_mask))
+                 out[x]=(uint8_t)((out[x]&63u)+GVDP_PALETTE_SHADOW);
++        if(row->blank_left)memset(out+start,(uint8_t)GVDP_WS_BAR_INDEX,row->blank_left);
++        if(row->blank_right)memset(out+start+row->count-row->blank_right,(uint8_t)GVDP_WS_BAR_INDEX,row->blank_right);
+     }
+     return (int)row->width;
+ }
+@@ -1103,8 +1653,24 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+  * per raster line. Raster-indexed lookups (hscroll table, window boundary)
+  * use the raster line; plane/sprite vertical addressing runs in double-res
+  * space with 8x16 cells. */
++static int gvdp_render_scanline_body(GVDP *v, int line, uint8_t *out);
+ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+ {
++    int blank = v->mid_line == line && !v->mid_force_on;
++    int from = v->mid_from, to = v->mid_to;
++    int n = gvdp_render_scanline_body(v, line, out);
++    if (blank) {
++        /* Display enabled mid-line: the pixels before the toggle are blank. */
++        v->mid_line = -1;
++        int w = gvdp_screen_width(v);
++        int offset = (n - w) / 2;
++        memset(out + offset + from, (uint8_t)(REG_BACKDROP(v) & 0x3F), (size_t)(to - from));
++    }
++    return n;
++}
++static int gvdp_render_scanline_body(GVDP *v, int line, uint8_t *out)
++{
++    const uint16_t *VSL = s_vsram_line_valid ? s_vsram_line : v->vsram;
+     int w = gvdp_screen_width(v);
+     int content_extra = clamp_ws_extra(w);  /* genuine widened content per side; 0 = authentic */
+     int content_block = w + 2 * content_extra;
+@@ -1123,6 +1689,24 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+     int content_start = pillar;
+     int content_end = pillar + content_block;
+     int right_bar = total - content_end;
++    int mid = v->mid_line == line;
++    if (mid && v->mid_force_on == 2) {
++        /* Render the whole line with the display still off. */
++        v->mid_line = -1;
++        v->reg[1] &= (uint8_t)~0x40;
++        int n = gvdp_render_scanline(v, line, out);
++        v->reg[1] |= 0x40;
++        return n;
++    }
++    if (mid && v->mid_force_on) {
++        /* Render with the display on, then blank the toggled span. */
++        v->mid_line = -1;
++        v->reg[1] |= 0x40;
++        int n = gvdp_render_scanline(v, line, out);
++        v->reg[1] &= (uint8_t)~0x40;
++        memset(out + offset + v->mid_from, backdrop, (size_t)(v->mid_to - v->mid_from));
++        return n;
++    }
+     gvdp_hd_begin_row(v,(unsigned)line,(unsigned)total,(unsigned)content_start,
+                       (unsigned)content_block,backdrop,bar_idx,
+                       (unsigned)gvdp_display_enabled(v),(unsigned)(MODE4_SHI(v)!=0));
+@@ -1156,8 +1740,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+      * double-res units (the game scrolls each split-screen viewport with
+      * these). */
+     int vs_mask = im2 ? 0x7FF : 0x3FF;
+-    int full_vs_a = v->vsram[0] & vs_mask;
+-    int full_vs_b = v->vsram[1] & vs_mask;
++    int full_vs_a = VSL[0] & vs_mask;
++    int full_vs_b = VSL[1] & vs_mask;
+ 
+     /* These registers cannot change while a completed scanline is rendered.
+      * Resolve their row-invariant portions once rather than once per pixel. */
+@@ -1166,6 +1750,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+     int window_y = (wy & 0x1F) * 8;
+     int window_h_right = (wx & 0x80) != 0;
+     int window_v_in = (wy & 0x80) ? (rline >= window_y) : (rline < window_y);
++    if (s_ws_onscreen_only && window_v_in) ++s_ws_window_rows;
++    if (!im2) ws_probe_line(v, rline, w, base_a, base_b, wt, ht, hs_a, hs_b, full_vs_a, full_vs_b);
+     int sh_mode = MODE4_SHI(v) != 0;
+     gvdp_hd_set_diagnostic((unsigned)(s_ws_bgdiag!=0),(unsigned)(offset+hs_b),(unsigned)(wt*8-1));
+ 
+@@ -1223,8 +1809,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+             if (vmode_2cell) {
+                 int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
+                 int col = (xc >> 4) * 2;
+-                vs_a = v->vsram[col % GVDP_VSRAM_ENTRIES] & vs_mask;
+-                vs_b = v->vsram[(col + 1) % GVDP_VSRAM_ENTRIES] & vs_mask;
++                vs_a = VSL[col % GVDP_VSRAM_ENTRIES] & vs_mask;
++                vs_b = VSL[(col + 1) % GVDP_VSRAM_ENTRIES] & vs_mask;
+             }
+             int window_h_in = window_h_right ? x >= window_x : x < window_x;
+             if (x >= 0 && x < w && (window_h_in || window_v_in))
+@@ -1241,6 +1827,25 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+ 
+     if (pillar > 0) memset(out, bar_idx, (size_t)pillar);
+     if (right_bar > 0) memset(out + content_end, bar_idx, (size_t)right_bar);
++    int blank_l = 0, blank_r = 0;
++    if (s_ws_onscreen_only && content_extra > 0) {
++        ws_window_edges(v, rline, w, &blank_l, &blank_r);
++        s_ws_blank_rows_l += (unsigned)blank_l; s_ws_blank_rows_r += (unsigned)blank_r;
++#if GENESIS_BATCHED_PLANES
++        if (batched_planes) {
++            int el = ws_margin_empty(plane_a, plane_b, s_spr_op, content_start, content_extra);
++            int er = ws_margin_empty(plane_a, plane_b, s_spr_op, content_end - content_extra, content_extra);
++            /* Diagnostic only: an empty segment shows the backdrop, as the
++             * game's own screen does (blackening it drew lines). */
++            s_ws_empty_rows += (unsigned)(el || er);
++        }
++#endif
++        if ((blank_l || blank_r) && gvdp_hd_capturing()) gvdp_hd_ineligible();
++    }
++#define WS_BLANK_MARGINS() do { \
++        if (blank_l) memset(out + content_start, (uint8_t)GVDP_WS_BAR_INDEX, (size_t)content_extra); \
++        if (blank_r) memset(out + content_end - content_extra, (uint8_t)GVDP_WS_BAR_INDEX, (size_t)content_extra); \
++    } while (0)
+ 
+ #if GENESIS_BATCHED_PLANES && GENESIS_NATIVE_COMPOSE
+     if (batched_planes && !s_ws_bgdiag) {
+@@ -1252,6 +1857,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+             compose_private_planes(out+content_start,plane_a+content_start,plane_b+content_start,
+                 private_a+content_start,private_b+content_start,
+                 s_spr_op+content_start,s_spr_hi+content_start,content_block);
++        WS_BLANK_MARGINS();
+         gvdp_hd_end_row();return total;
+     }
+ #endif
+@@ -1280,8 +1886,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+                  * negative/out-of-range index. */
+                 int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
+                 int col = (xc >> 4) * 2;
+-                vs_a = v->vsram[(col + 0) % GVDP_VSRAM_ENTRIES] & vs_mask;
+-                vs_b = v->vsram[(col + 1) % GVDP_VSRAM_ENTRIES] & vs_mask;
++                vs_a = VSL[(col + 0) % GVDP_VSRAM_ENTRIES] & vs_mask;
++                vs_b = VSL[(col + 1) % GVDP_VSRAM_ENTRIES] & vs_mask;
+             } else {
+                 vs_a = full_vs_a;
+                 vs_b = full_vs_b;
+@@ -1346,5 +1952,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+                 out[xo] = (uint8_t)((px & 0x3F) + GVDP_PALETTE_SHADOW);
+         }
+     }
++    WS_BLANK_MARGINS();
++#undef WS_BLANK_MARGINS
+     gvdp_hd_end_row();return total;
+ }
+diff --git a/runner/video/genesis_vdp.h b/runner/video/genesis_vdp.h
+index 1695d09..09364b7 100644
+--- a/runner/video/genesis_vdp.h
++++ b/runner/video/genesis_vdp.h
+@@ -100,6 +100,17 @@ typedef struct GVDP {
+     void              *bus_read_user;
+     GVDP_ColourUpdated colour_updated;
+     void              *colour_updated_user;
++    uint16_t data_fifo[4];
++    uint64_t data_fifo_next;
++    /* Display enable toggled during an active line (reference-core model):
++     * that line is rendered with the display on and pixels [from, to) of the
++     * authentic width are blanked to the backdrop. line < 0: none. */
++    int16_t  mid_line, mid_from, mid_to;
++    uint8_t  mid_force_on;
++    /* The VDP's internal sprite-table cache: VRAM writes that land in the
++     * current table also update it. Sprite Y, size and link come from here;
++     * it is not refilled when the table base moves. */
++    uint8_t  sat_cache[1024];
+ } GVDP;
+ 
+ /* ---- Lifecycle ------------------------------------------------------------ */
+@@ -129,6 +140,9 @@ typedef struct GVDPSpriteLayer {
+ typedef void (*GVDPHostSprites)(void *user, const struct GVDP *v,
+                                 const GVDPSpriteLayer *layer);
+ void gvdp_set_host_sprites(GVDPHostSprites draw, void *user);
++/* Optional presentation filter for sprites drawn within the native viewport. */
++typedef int (*GVDPCenterSprite)(uint16_t attr, uint8_t size);
++void gvdp_set_ws_center_sprite_filter(GVDPCenterSprite filter);
+ /* Copy up to GVDP_HOST_PALETTE_SIZE final ARGB colors. NULL clears the
+  * palette; unused slots are opaque black. Host colors obey sprite/plane
+  * priority but bypass hardware shadow/highlight (the caller owns shading).
+@@ -250,6 +264,8 @@ int gvdp_screen_height(const GVDP *v);          /* 224 (V28) or 240 (V30) — RA
+  * 0 (default) = authentic 4:3; the value is clamped to the output buffer.
+  * NOT part of VDP state (excluded from raw-struct save images). */
+ void gvdp_set_ws_extra(int extra_px);
++/* Active, clamped scene extension per side. Outer bars are excluded. */
++int gvdp_ws_content_extra(const GVDP *v);
+ /* Arm a FIXED 16:9 output canvas (in pixels) used for EVERY frame while
+  * widescreen is on, decoupled from the per-frame content margin set by
+  * gvdp_set_ws_extra(). Gameplay frames fill the canvas with widened content;
+@@ -262,6 +278,24 @@ void gvdp_set_ws_canvas(int canvas_w);
+  * one wider background); 1 = opaque black (classic letterbox). The host picks
+  * the user-facing default (see GENESIS_WS_BARS in main.c). */
+ void gvdp_set_ws_bar_black(int black);
++/* Widescreen "on-screen only" policy for games whose ROM is not widened
++ * ([widescreen] onscreen_only in game.toml). With margins present:
++ *  - margin columns beside rows where the window plane covers the screen
++ *    edge (HUDs, status bars) are opaque black instead of scrolled plane A;
++ *  - a sprite is drawn only if part of it is on the authentic screen (9-bit
++ *    X, as the hardware decodes it), so objects the game parks off-screen or
++ *    would wrap never appear in the margins; the per-line sprite pixel limit
++ *    stays the authentic width's.
++ * No effect without margins (Native 4:3 output is unchanged). Not VDP state. */
++void gvdp_set_ws_onscreen_only(int on);
++void gvdp_ws_take_blank_rows(unsigned *left, unsigned *right);
++/* onscreen_only: output rows a vertical window band (HUD) covered since the
++ * last call. A host can require a HUD before widening the next frame. */
++unsigned gvdp_ws_take_window_rows(void);
++unsigned gvdp_ws_take_empty_rows(void);
++/* onscreen_only margin probe since the last call: sampled lines, and those
++ * where a margin beside the authentic screen would show nothing. */
++void gvdp_ws_take_probe(unsigned *empty, unsigned *lines);
+ /* Active output width including widescreen margins (the armed canvas when set,
+  * else screen_width + 2*extra). */
+ int  gvdp_active_width(const GVDP *v);
+@@ -284,6 +318,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out);
+ typedef struct GVDPRasterRow {
+     unsigned width, start, count, diag_offset, diag_mask;
+     uint8_t backdrop, bar, display, shadow_mode, diagnostic, private_planes;
++    /* Margin columns composed as opaque black (window rows, onscreen_only). */
++    uint16_t blank_left, blank_right;
+     uint8_t plane_a[GVDP_MAX_WIDTH], plane_b[GVDP_MAX_WIDTH];
+     /* Packed plane metadata stays native. Optional nonzero private indices
+      * carry the existing source-palette-0 remap without losing priority. */

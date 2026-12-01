@@ -1,0 +1,264 @@
+diff --git a/profiles/genesis/code_generator.c b/profiles/genesis/code_generator.c
+index bf4a010..90f18ee 100644
+--- a/profiles/genesis/code_generator.c
++++ b/profiles/genesis/code_generator.c
+@@ -1574,7 +1574,6 @@ static void scan_function(const GenesisRom *rom, uint32_t start_addr,
+             case MN_RTS:
+             case MN_RTE:
+             case MN_RTR:
+-            case MN_STOP:
+             case MN_ILLEGAL:
+                 goto next_work; /* terminate this path */
+ 
+@@ -2102,25 +2101,12 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+ 
+     /* ------------------------------------------------------------------ */
+     case MN_STOP:
+-        /* STOP #imm: load imm into SR, halt until an interrupt of higher
+-         * priority than I-mask. genesis_stop_until_interrupt is the
+-         * runtime hook that yields control until the next VBlank /
+-         * HBlank service runs (which raises the relevant IRQ).
+-         *
+-         * Real-hardware behaviour after the interrupt RTEs is to resume
+-         * at the instruction following STOP. Our flat call model can't
+-         * cleanly express that — function_finder still treats STOP as a
+-         * static terminator and the post-STOP bytes typically aren't in
+-         * the codegen instr set. So we yield and return, matching the
+-         * prior (comment-only) emission's control-flow shape but adding
+-         * real SR + yield semantics. */
++        /* Resume at the following instruction after the interrupt returns. */
+         fprintf(f, "  g_cpu.SR = (uint16_t)0x%04Xu;\n",
+                 (unsigned)(instr->imm32 & 0xFFFFu));
+-        emit_cycle_accounting(f, "  ", estimate_cycles(instr));
++        emit_cycle_accounting(f, "  ", 4);
+         fprintf(f, "  genesis_stop_until_interrupt((uint16_t)0x%04Xu);\n",
+                 (unsigned)(instr->imm32 & 0xFFFFu));
+-        fprintf(f, "  return; /* STOP — yield+return, see comment above */\n");
+-        *skip_until_label = true;
+         break;
+ 
+     /* ------------------------------------------------------------------ */
+@@ -2218,6 +2204,7 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+         int mode = (ea >> 3) & 7;
+         int reg  = ea & 7;
+         uint32_t ret_addr = instr->addr + instr->byte_length;
++        emit_cycle_accounting(f,"  ", estimate_cycles(instr));
+ 
+         /* [widescreen] call_widen: preset the row-block count and retarget the
+          * call to a sibling entry that skips the callee's own count reset, so
+@@ -2260,7 +2247,7 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+             fprintf(f, "    g_split_sp_popped = _saved_split_sp_popped;\n");
+             fprintf(f, "  }\n");
+             fprintf(f, "  g_rte_pending = 0; /* callee captured our return; handled here */\n");
+-            emit_cycle_accounting(f, "  ", estimate_cycles(instr));
++
+             fprintf(f, "  return; /* callee captured return addr: no pop, no fall-through */\n");
+             *skip_until_label = true;
+             break;
+@@ -2338,6 +2325,24 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+         fprintf(f, "    exit(3);\n");
+         fprintf(f, "  }\n");
+ 
++        /* A subroutine can build its own exception frame by pushing SR above
++         * the JSR return address and returning via RTE. The frame was fully
++         * consumed. Resume only at the exact stacked caller continuation. */
++        if (instr->has_target && func_is_native_rom(rom, bsr_target) &&
++            rom->rom_data[bsr_target] == 0x40 && rom->rom_data[bsr_target+1] == 0xe7) {
++            fprintf(f, "  if (g_rte_pending == 1 && g_cpu.PC == 0x%06Xu && "
++                       "g_cpu.A[7] == _jsr_pre_sp_%06X) g_rte_pending = 0;\n",
++                       ret_addr, addr);
++        }
++
++        /* A callee may consume inline data and replace its own saved PC.
++         * Dispatch the actual RTS destination, terminating this host path
++         * so the caller never executes the data that follows its JSR. */
++        fprintf(f, "  if (!g_rte_pending && g_cpu.A[7] == _jsr_slot_sp_%06X) {\n",addr);
++        fprintf(f, "    uint32_t next = m68k_read32(g_cpu.A[7]);\n");
++        fprintf(f, "    if (next != 0x%06Xu) { g_cpu.A[7] += 4; "
++                   "recomp_call_addr(next); return; }\n  }\n",ret_addr);
++
+         /* Pop return address from 68K stack.
+          * Check g_rte_pending BEFORE the pop: when the callee used the
+          * `addq.l #4,sp; rts` skip idiom, the game's own addq already
+@@ -2346,7 +2351,7 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+          * pop keeps A7 in sync with hardware. Consume one skipped return
+          * slot; additional skipped slots continue through outer callers. */
+         fprintf(f, "  if (g_rte_pending) { --g_rte_pending;\n");
+-        emit_cycle_accounting(f, "    ", estimate_cycles(instr));
++
+         fprintf(f, "    return; } /* RTE/skip propagation (pre-pop) */\n");
+         fprintf(f,
+                 "  if (g_cpu.A[7] != (uint32_t)(_jsr_slot_sp_%06X + 4u))\n"
+@@ -3057,7 +3062,11 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+          * matching extension readers so each phase resolves the same EA. */
+         ExtReader read_er; er_init(&read_er, instr);
+         char discarded[256];
++        /* Flag the discarded read so the runtime can time it as the
++         * reference core does (it performs only the write). */
++        fprintf(f, "  g_m68k_dummy_read = 1;\n");
+         emit_ea_load_ex(f, instr, instr->src_ea, sz, &read_er, tmp, discarded, 1);
++        fprintf(f, "  g_m68k_dummy_read = 0;\n");
+         ExtReader write_er; er_init(&write_er, instr);
+         emit_ea_store_ex(f, instr, instr->src_ea, sz, &write_er, "0", 1);
+         fprintf(f, "  g_cpu.SR = (g_cpu.SR & ~0x0Fu) | (1u<<2);\n");
+@@ -3447,9 +3456,15 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+     case MN_MULU: {
+         int dreg = instr->reg;
+         emit_ea_load(f, instr, instr->src_ea, M68K_SIZE_W, &er, tmp, src_expr);
++        char operand[32];
++        snprintf(operand,sizeof(operand),"_mul_%06X",addr);
++        fprintf(f,"  uint16_t %s = (uint16_t)(%s);\n",operand,src_expr);
++        fprintf(f,"  { unsigned extra=0, bits=%s; "
++                  "while(bits){bits &= bits-1; extra+=2;} "
++                  "g_audio_cycle_counter+=extra; g_cycle_accumulator+=extra; }\n",operand);
+         fprintf(f,
+             "  g_cpu.D[%d] = (uint32_t)(uint16_t)g_cpu.D[%d] * (uint32_t)(uint16_t)(%s);\n",
+-            dreg, dreg, src_expr);
++            dreg, dreg, operand);
+         char expr[64];
+         snprintf(expr, sizeof(expr), "g_cpu.D[%d]", dreg);
+         emit_flags_logic(f, expr, M68K_SIZE_L);
+@@ -3460,9 +3475,17 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+     case MN_MULS: {
+         int dreg = instr->reg;
+         emit_ea_load(f, instr, instr->src_ea, M68K_SIZE_W, &er, tmp, src_expr);
++        /* MULS: 38 cycles plus 2 per 01/10 bit pair in the source (with a
++         * 0 below bit 0), as the reference core charges. */
++        char operand[32];
++        snprintf(operand,sizeof(operand),"_mul_%06X",addr);
++        fprintf(f,"  uint16_t %s = (uint16_t)(%s);\n",operand,src_expr);
++        fprintf(f,"  { unsigned extra=0, bits=(unsigned)((%s<<1) ^ %s) & 0xFFFFu; "
++                  "while(bits){bits &= bits-1; extra+=2;} "
++                  "g_audio_cycle_counter+=extra; g_cycle_accumulator+=extra; }\n",operand,operand);
+         fprintf(f,
+             "  g_cpu.D[%d] = (uint32_t)((int32_t)(int16_t)g_cpu.D[%d] * (int32_t)(int16_t)(%s));\n",
+-            dreg, dreg, src_expr);
++            dreg, dreg, operand);
+         char expr[64];
+         snprintf(expr, sizeof(expr), "g_cpu.D[%d]", dreg);
+         emit_flags_logic(f, expr, M68K_SIZE_L);
+@@ -3482,6 +3505,7 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+          * On real inputs this is identical to a plain divide (no overflow). */
+         fprintf(f,
+             "  { uint16_t _dv = (uint16_t)(%s); uint32_t _dest = g_cpu.D[%d];\n"
++            "    {extern void tf4_divu_timing(uint32_t,uint16_t); if (_dv) tf4_divu_timing(_dest,_dv); }\n"
+             "    g_cpu.SR &= ~(1u<<0);\n"
+             "    if (_dv == 0u) { %s }\n"
+             "    else if ((uint32_t)_dv > (_dest >> 16)) {\n"
+@@ -3509,6 +3533,7 @@ static void emit_instr(FILE *f, const GenesisRom *rom,
+          * overflow set V+N, clear Z, leave Dn unchanged. C always cleared. */
+         fprintf(f,
+             "  { int16_t _dv = (int16_t)(%s); uint32_t _dest = g_cpu.D[%d];\n"
++            "    {extern void tf4_divs_timing(int32_t,int16_t); if (_dv) tf4_divs_timing((int32_t)_dest,_dv); }\n"
+             "    g_cpu.SR &= ~(1u<<0);\n"
+             "    if (_dv == 0) { %s }\n"
+             "    else {\n"
+@@ -5364,6 +5389,7 @@ bool codegen_emit(const GenesisRom *rom, const FunctionList *funcs,
+         }
+ 
+         bool skip_until_label = false;
++        const bool tf4_per_instruction_clock = true; /* Each instruction advances the cartridge clock. */
+         uint32_t register_span_end = 0;
+ 
+         for (int j = 0; j < instrs.count; j++) {
+@@ -5393,7 +5419,7 @@ bool codegen_emit(const GenesisRom *rom, const FunctionList *funcs,
+              * state only while the ENTIRE fixed-cycle span is before the next
+              * interrupt/watchdog boundary. The original path handles crossings
+              * and every co-simulation checkpoint at the precise instruction. */
+-            if(!s_reverse_debug && !has_sp_adjust && pc>=register_span_end) {
++            if(!s_reverse_debug && !has_sp_adjust && pc>=register_span_end && !tf4_per_instruction_clock) {
+                 M68KInstr span[CODEGEN_REGISTER_SPAN_MAX];
+                 unsigned count=0,total=0;uint32_t next=pc;
+                 while(count<CODEGEN_REGISTER_SPAN_MAX && j+(int)count<instrs.count) {
+@@ -5448,6 +5474,31 @@ bool codegen_emit(const GenesisRom *rom, const FunctionList *funcs,
+             fprintf(f_func, "  /* $%06X */\n", pc);
+             if (s_reverse_debug)
+                 fprintf(f_func, "  rdb_on_insn(0x%06Xu);\n", pc);
++            unsigned internal_clocks=0;
++            if (instr.mnemonic==MN_MOVEM && instr.size==M68K_SIZE_L && instr.word_count>=2) {
++                unsigned bits=instr.words[1];
++                while(bits) { bits &= bits-1; internal_clocks += instr.size==M68K_SIZE_L?8:4; }
++            }
++            fprintf(f_func,"  {extern void tf4_instruction_boundary(unsigned,unsigned,unsigned); tf4_instruction_boundary(0x%06Xu,%uu,%uu);}\n",pc,internal_clocks,(unsigned)estimate_cycles_prm(&instr));
++            /* Register-count shifts cost 2 cycles per bit of Dn mod 64; the
++             * static estimate assumes 4. Capture the count before the
++             * instruction runs (the count register may be the destination). */
++            bool tf4_reg_shift = !instr.mem_shift && (instr.words[0] & 0xF000u) == 0xE000u &&
++                                 ((instr.words[0] >> 6) & 3u) != 3u && ((instr.words[0] >> 5) & 1u);
++            if (tf4_reg_shift)
++                fprintf(f_func, "  unsigned _shc_%06X = (unsigned)(g_cpu.D[%u] & 63u);\n"
++                                "  {extern void tf4_skip_refresh(unsigned); if (_shc_%06X) tf4_skip_refresh(2u*_shc_%06X);}\n",
++                        pc, (unsigned)((instr.words[0] >> 9) & 7u), pc, pc);
++            /* Dynamic BCHG/BSET/BCLR Dn,Dn cost 2 cycles more only when the
++             * bit number (Dx mod 32) is 16 or more; the nominal table holds
++             * the high-word cost. Capture the bit number before the
++             * instruction runs (Dx may also be the destination). */
++            bool tf4_dyn_bitop = (instr.mnemonic == MN_BCHG || instr.mnemonic == MN_BSET ||
++                                  instr.mnemonic == MN_BCLR) &&
++                                 ((instr.words[0] >> 8) & 1u) && ((instr.words[0] >> 3) & 7u) == 0;
++            if (tf4_dyn_bitop)
++                fprintf(f_func, "  unsigned _bn_%06X = (unsigned)(g_cpu.D[%u] & 31u);\n",
++                        pc, (unsigned)((instr.words[0] >> 9) & 7u));
+             emit_instr(f_func, rom, &instr, &instrs, &skip_until_label, &has_sp_adjust,
+                        name, func_addr, false);
+ 
+@@ -5459,7 +5510,37 @@ bool codegen_emit(const GenesisRom *rom, const FunctionList *funcs,
+              * matching the interpreter's interrupt-driven behavior. */
+             {
+                 int cyc = estimate_cycles(&instr);
+-                emit_cycle_accounting(f_func, "  ", cyc);
++                /* A taken Bcc has already transferred control through the
++                 * branch emitter. Only the untaken path reaches this tail. */
++                if (tf4_reg_shift) {
++                    /* Charge the measured count instead of the average of 4. */
++                    cyc -= 8;
++                    fprintf(f_func, "  g_audio_cycle_counter += 2u*_shc_%06X; g_cycle_accumulator += 2u*_shc_%06X;\n", pc, pc);
++                }
++                if (instr.mnemonic == MN_DIVU) cyc -= 140; /* addressing cost remains */
++                if (instr.mnemonic == MN_DIVS) cyc -= 158; /* operand timing emitted above */
++                if (instr.mnemonic == MN_Scc && ((instr.words[0] >> 3) & 7u) == 0) {
++                    /* Scc Dn: 4 cycles, 6 when the condition held ($FF stored). */
++                    cyc = 4;
++                    fprintf(f_func, "  if ((uint8_t)g_cpu.D[%u] == 0xFFu) { g_audio_cycle_counter += 2; g_cycle_accumulator += 2; }\n",
++                            (unsigned)(instr.words[0] & 7u));
++                }
++                if (instr.mnemonic == MN_MULU || instr.mnemonic == MN_MULS) cyc -= 16; /* operand cost emitted above */
++                if (tf4_dyn_bitop) {
++                    cyc -= 2;
++                    fprintf(f_func, "  if (_bn_%06X >= 16u) { g_audio_cycle_counter += 2; g_cycle_accumulator += 2; }\n", pc);
++                }
++                if (instr.mnemonic == MN_Bcc)
++                    cyc = instr.word_count == 1 ? 8 : 12;
++                if (instr.mnemonic == MN_DBcc) {
++                    fprintf(f_func,"  if (%s) {\n",bcc_cond_expr((instr.words[0]>>8)&15));
++                    emit_cycle_accounting(f_func,"    ",12);
++                    fprintf(f_func,"  } else {\n");
++                    emit_cycle_accounting(f_func,"    ",14);
++                    fprintf(f_func,"  }\n");
++                } else if (instr.mnemonic != MN_STOP && instr.mnemonic != MN_BSR && instr.mnemonic != MN_JSR) {
++                    emit_cycle_accounting(f_func, "  ", cyc);
++                }
+             }
+ 
+             /* Two valid entry streams can overlap in ROM. Sorted emission
+@@ -5492,7 +5573,6 @@ bool codegen_emit(const GenesisRom *rom, const FunctionList *funcs,
+                 bool is_terminator = (last_instr.mnemonic == MN_RTS     ||
+                                       last_instr.mnemonic == MN_RTE     ||
+                                       last_instr.mnemonic == MN_RTR     ||
+-                                      last_instr.mnemonic == MN_STOP    ||
+                                       last_instr.mnemonic == MN_ILLEGAL ||
+                                       last_instr.mnemonic == MN_JMP     ||
+                                       last_instr.mnemonic == MN_BRA);
+diff --git a/profiles/genesis/function_finder.c b/profiles/genesis/function_finder.c
+index 3102f96..fb54669 100644
+--- a/profiles/genesis/function_finder.c
++++ b/profiles/genesis/function_finder.c
+@@ -1022,7 +1022,7 @@ void function_finder_run(const GenesisRom *rom, FunctionList *list,
+             }
+ 
+             /* Terminator */
+-            if (m68k_is_terminator(&instr)) break;
++            if (instr.mnemonic != MN_STOP && m68k_is_terminator(&instr)) break;
+ 
+             prev_instr = instr;
+             have_prev = true;

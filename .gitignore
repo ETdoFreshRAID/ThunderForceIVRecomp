@@ -1,0 +1,10 @@
+/build*/
+/input/
+/release-addresses.txt
+__pycache__/
+*.bin
+*.rom
+*.gen
+*.smd
+*.zip
+*.replay*

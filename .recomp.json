@@ -1,0 +1,14 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Lightening Force: Quest for the Darkstar",
+  "system": "Genesis",
+  "type": "recomp",
+  "toolchain": "segagenesisrecomp",
+  "status": "exploring",
+  "project": "ThunderForceIVRecomp",
+  "original": {
+    "region": "USA",
+    "serial": "MK-1143",
+    "sha1": "ab5bd9ddbfc07d860f44b9c72d098aef2581d1d8"
+  }
+}
