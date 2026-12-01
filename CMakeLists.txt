@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ThunderForceIVRecomp LANGUAGES C CXX)
+project(ThunderForceIVRecomp VERSION 0.1.10 LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(TF4_ROM "" CACHE FILEPATH "Unmodified US cartridge dump")
@@ -113,6 +113,6 @@ if(APPLE AND TF4_RUNNER AND TF4_MACOS_BUNDLE)
     genesisrecomp_macos_bundle(ThunderForceIVRecomp
         BUNDLE_IDENTIFIER com.buildslop.thunderforceivrecomp
         BUNDLE_NAME ThunderForceIVRecomp
-        VERSION "0.1.10"
+        VERSION "${PROJECT_VERSION}"
         RUNTIME_LIBRARIES ${_tf4_runtime_libs})
 endif()
