@@ -30,7 +30,7 @@ assets/ beside it. The x64 build needs the Universal C Runtime.
 Linux: Run ./ThunderForceIVRecomp with assets/ beside it. The x64 build
 needs glibc 2.43 or newer, a compatible libstdc++, SDL2 and OpenGL.
 
-Source: https://github.com/buildslop/ThunderForceIVRecomp-public
+Source: https://github.com/ETdoFreshRAID/ThunderForceIVRecomp
 Original companion code and engine use PolyForm Noncommercial 1.0.0.
 See LICENSE, NOTICE and the third-party notices for applicable terms.
 These licenses grant no rights to the underlying cartridge content.
