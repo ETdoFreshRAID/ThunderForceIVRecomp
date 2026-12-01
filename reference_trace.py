@@ -109,7 +109,7 @@ def main():
                     raise RuntimeError(f"Missing reference surfaces at {frame}")
                 out.write(json.dumps(dict(frame=frame, **latest,
                     ram=hashlib.sha256(c.string_at(ptr, n)).hexdigest())) + "\n")
-                if frame in route["screens"]:
+                if frame in route.get("screens", []):
                     rgb = bytearray()
                     if pixel == 1:
                         for b,g,r,_ in struct.iter_unpack("BBBB",raw_screen):

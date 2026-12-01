@@ -43,13 +43,19 @@ def main():
                 last = pressed
         path = work/'route.input'
         path.write_text('\n'.join(script)+'\n')
+        profile = work/'profile'
+        profile.mkdir()
+        (profile/'settings.ini').write_text(
+            '[video]\nwidescreen = 0\nwidescreen_adaptive = 0\n'
+        )
         video = work/'video.csv'
         env = dict(os.environ, TF4_VIDEO_HASHES=str(video), TF4_COMPARE_RGB565='1',
-                   SDL_RENDER_DRIVER='software', SDL_AUDIODRIVER='dummy')
+                   GENESIS_USER_DIR=str(profile), SDL_RENDER_DRIVER='software',
+                   SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         runner=args.runner.resolve()
         with (work/'runner.log').open('wb') as log:
-            subprocess.run([str(runner),str(rom),'--turbo','--no-launcher',
-                            '--input-script',str(path),'--max-frames',str(count+1)],
+            subprocess.run([str(runner),str(rom),'--no-launcher',
+                            '--input-script',str(path),'--benchmark',str(count+1)],
                            env=env,cwd=work,stdout=log,stderr=log,timeout=args.timeout,check=True)
         with video.open() as stream:
             rows = list(csv.reader(stream))

@@ -1,7 +1,7 @@
 # Notices
 
-The project's original companion code uses PolyForm Noncommercial 1.0.0. The engine, maintained by Matthew Stanley, carries its own
-PolyForm Noncommercial terms and separate additional permissions. Those grants
+The project's original companion code uses PolyForm Noncommercial 1.0.0.
+The engine, maintained by Matthew Stanley, carries its own PolyForm Noncommercial terms and separate additional permissions. Those grants
 apply to the components covered by their authors. The cartridge and its machine
 translation are outside the companion's license grant.
 
