@@ -95,37 +95,6 @@ static int is_game_over_center_sprite(uint16_t attr, uint8_t size, int x)
     return x == -64 && size == 13 && (attr & 0x7FFF) == 0x0458;
 }
 
-/* The cartridge reuses the 512-pixel foreground ring for the Strite and
- * stage-five battleships. Their name tables can contain the remote end of a
- * hull immediately beside its visible end. Keep the whole composite in the
- * authentic window while the battleship table is mapped. The regular
- * scrolling backdrop uses the same plane size, so width alone is not a cue. */
-static int widescreen_center_scene(void)
-{
-    const GVDP *v = &g_machine.vdp;
-    enum { BATTLESHIP_PLANE = 0xc000, BATTLESHIP_PLANE_BYTES = 0x1000 };
-    if ((v->reg[2] & 0x38) != 0x30 || (v->reg[16] & 0x33) != 1)
-        return 0; /* 64 by 32 cells, Plane A at $C000 */
-
-    unsigned stage = glue_peek16(0xfff0b8);
-    unsigned hull_bank;
-    switch (stage) {
-    case 0: hull_bank = 0xa300; break; /* Strite */
-    case 4: hull_bank = 0xe300; break; /* Stage 5 */
-    default: return 0;
-    }
-
-    /* Count mapped high-priority hull cells with the encounter's palette
-     * and tile bank. A single tile can vanish while the hull takes damage. */
-    unsigned hull_cells = 0;
-    for (unsigned i = BATTLESHIP_PLANE; i < BATTLESHIP_PLANE + BATTLESHIP_PLANE_BYTES; i += 2) {
-        unsigned entry = ((unsigned)v->vram[i] << 8) | v->vram[i + 1];
-        if ((entry & 0xe700u) == hull_bank && ++hull_cells == 16)
-            return 1;
-    }
-    return 0;
-}
-
 static void prepare_widescreen_frame(uint64_t frame)
 {
     (void)frame;
@@ -166,7 +135,6 @@ static const char *const k_rom_sha1[] = { "ab5bd9ddbfc07d860f44b9c72d098aef2581d
 const GameSpec g_game_spec = {
     .display_name = "Lightening Force: Quest for the Darkstar",
     .ws_zero_mode_scene_active = game_over_backdrop_active,
-    .ws_center_scene = widescreen_center_scene,
     .on_frame_pre = prepare_widescreen_frame,
     .on_frame_post = trace_frame,
     .short_name = "TF4",

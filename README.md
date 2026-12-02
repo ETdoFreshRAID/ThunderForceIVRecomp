@@ -21,13 +21,13 @@ The repository and packages contain no ROM, extracted game assets, or game data.
 The executable contains instructions translated from the cartridge and needs
 the original dump at run time.
 
-## 0.1.11 packages
+## 0.1.12 packages
 
 | Platform | ZIP | First launch |
 | --- | --- | --- |
-| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.11-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
-| Windows x64 | `ThunderForceIVRecomp-v0.1.11-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
-| Linux x64 | `ThunderForceIVRecomp-v0.1.11-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.43 or later. |
+| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.12-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
+| Windows x64 | `ThunderForceIVRecomp-v0.1.12-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
+| Linux x64 | `ThunderForceIVRecomp-v0.1.12-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.43 or later. |
 
 The Mac app is ad-hoc signed and has no Apple notarization. Verify the
 ZIP's SHA-256 against the release checksum before opening it. If macOS
@@ -58,9 +58,10 @@ Rebind keyboard and gamepad controls in the launcher's Controls page.
   art. It widens when the side planes are ready, including Game Over
   and the fade when the stage has usable side scenery. Text remains
   centered. Menus, score screens, and scenes without usable sides
-  keep the original view. The Strite and Stage 5 battleships use the
-  original view while the hull is on screen. Black bars fill any window
-  space past the usable width.
+  keep the original view. Side columns that would cross a scroll-plane boundary use nearby
+  backdrop pixels. When a foreground row already crosses that boundary
+  inside the original view, it stays within the original width. Black
+  bars fill any window space past the usable width.
 
 The 4:3 playfield still defines game logic. Enemy timing, hitboxes, and
 sprite limits follow the original. Objects the cartridge does not

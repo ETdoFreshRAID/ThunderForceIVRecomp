@@ -20,7 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT=${1:?usage: package-raid-macos.sh OUTDIR [build-dir] [version]}
 BUILD=${2:-build/mac-raid}
-VERSION=${3:-0.1.11}
+VERSION=${3:-0.1.12}
 APP="$BUILD/ThunderForceIVRecomp.app"
 NAME="ThunderForceIVRecomp-v$VERSION-macos-$(uname -m)"
 [ -d "$APP" ] || { echo "no $APP: build with -DTF4_LAUNCHER=ON -DTF4_MACOS_BUNDLE=ON" >&2; exit 1; }
