@@ -632,10 +632,18 @@ index ba1174a..a3324ed 100644
  #include "native_register_budget.h"
  static inline int genesis_native_register_span_ready(unsigned cycles,unsigned count)
 diff --git a/runner/main.c b/runner/main.c
-index 66fe8df..1d3a614 100644
+index 66fe8df..1a7ebcd 100644
 --- a/runner/main.c
 +++ b/runner/main.c
-@@ -200,6 +200,35 @@ const char *exe_relative(const char *filename)
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <stdio.h>
++#include <errno.h>
+ #include <stdlib.h>
+ #include <stdbool.h>
+ #include <string.h>
+@@ -200,6 +201,35 @@ const char *exe_relative(const char *filename)
      return buf;
  }
  
@@ -671,7 +679,7 @@ index 66fe8df..1d3a614 100644
  #ifdef __ANDROID__
  /* The app files dir also holds savestates and RAM dumps with ROM-ish
   * extensions (native_save_N.bin, ramdump_native.bin) â€” a bare extension
-@@ -359,6 +388,8 @@ int runner_save_state_file(const char *path);
+@@ -359,6 +389,8 @@ int runner_save_state_file(const char *path);
  int runner_load_state_file(const char *path);
  static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
  static const RecompRuntimeUiItem s_presentation_item={"video.presentation_rate","Mods","High refresh rate","Smooth camera and actors between original ticks; one tick of visual latency. Game and audio speed stay unchanged.",RECOMP_RUNTIME_UI_CHOICE,0,3,1,s_presentation_rates,4};
@@ -680,7 +688,7 @@ index 66fe8df..1d3a614 100644
  static const RecompRuntimeUiItem s_audio_filter_item={"audio.bypass_filter","Audio","Unfiltered audio","Bypass native hardware low-pass filters. A separate enhanced FM path retains its own sound.",RECOMP_RUNTIME_UI_BOOL,0,1,1};
  static const char *const s_mod_aspects[]={"Adaptive","16:9","21:9","32:9 (experimental)"};
  static const int s_hd_scales[]={1,2,4,8,16,32,64};
-@@ -386,6 +417,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
+@@ -386,6 +418,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
      else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
      else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
      else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
@@ -688,7 +696,7 @@ index 66fe8df..1d3a614 100644
      else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
      else if (!strcmp(i->key,"video.internal_resolution")) {
          *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
-@@ -399,6 +431,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -399,6 +432,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
          g_app_config.internal_scale=s_hd_scales[v];return 1;
      }
      if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; s_quickstate_slot=v; return 1; }
@@ -696,7 +704,7 @@ index 66fe8df..1d3a614 100644
      if(!strcmp(i->key,"audio.bypass_filter")) {
          g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
      }
-@@ -429,6 +462,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -429,6 +463,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
          if (genesis_netplay_active()) return 0;
  #endif
          c->view_mode = v; s_ws_user_on = v != RECOMP_RUNTIME_UI_VIEW_NATIVE;
@@ -705,7 +713,7 @@ index 66fe8df..1d3a614 100644
          if (game_video_has_viewport(g_game_spec.video))
              g_game_spec.video->configure(v == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE ? "fit" : "off");
          if (v == RECOMP_RUNTIME_UI_VIEW_FIXED_16_9) s_ws_user_cells = 8;
-@@ -512,12 +547,39 @@ int runner_ws_set_user(int on)
+@@ -512,12 +548,39 @@ int runner_ws_set_user(int on)
      return s_ws_user_on;
  }
  
@@ -745,7 +753,7 @@ index 66fe8df..1d3a614 100644
  /* Width (px) of the fixed widescreen output canvas the VDP emits every frame. */
  static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
  /* Height (px) that makes that canvas width a true 16:9 frame. The canvas is
-@@ -525,6 +587,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
+@@ -525,6 +588,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
   * 224-line image into this height to fill the 16:9 window edge-to-edge â€”
   * gameplay full-bleed, menus pillarboxed inside it (see gvdp pillarbox). */
  static int ws_canvas_h(void) { return ws_canvas_w() * WS_ASPECT_H / WS_ASPECT_W; }
@@ -756,7 +764,7 @@ index 66fe8df..1d3a614 100644
  
  /* Expanded palette: 192 entries (64 CRAM Ã— 3 brightness levels).
   * colour_updated_cb converts each entry from Genesis format to ARGB8888. */
-@@ -589,6 +655,44 @@ static int display_logical_width(void)
+@@ -589,6 +656,44 @@ static int display_logical_width(void)
      return s_screen_width == 256 ? 320 : s_screen_width;
  }
  
@@ -801,7 +809,7 @@ index 66fe8df..1d3a614 100644
  static void update_render_logical_size(SDL_Renderer *renderer)
  {
      static SDL_Renderer *s_last_renderer = NULL;
-@@ -603,7 +707,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -603,7 +708,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
       * so the content fills the 16:9 window with no SDL letterbox. The authentic
       * 224-line frame scales into the 16:9 height; gameplay is full-bleed and
       * non-gameplay screens carry their pillarbox bars within the canvas. */
@@ -817,7 +825,7 @@ index 66fe8df..1d3a614 100644
          w = ws_canvas_w();
          /* Integer scale keeps the 224 lines unstretched (square pixels). */
          h = g_app_config.integer_scale ? display_logical_height() : ws_canvas_h();
-@@ -614,8 +725,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -614,8 +726,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
  
      /* The custom renderer sizes its canvas from the window, so it keeps the
       * fractional fill. */
@@ -833,7 +841,7 @@ index 66fe8df..1d3a614 100644
          /* SDL never scales below 1x, so a window smaller than the frame
           * would crop it; integer mode keeps the window at least 1x. */
          SDL_Window *window = SDL_RenderGetWindow(renderer);
-@@ -880,23 +996,60 @@ static void widescreen_update_for_frame(void)
+@@ -880,23 +997,60 @@ static void widescreen_update_for_frame(void)
          /* Eligible-mode gate: EXACT game-mode match (NO masking). Prefer the
           * [widescreen] eligible_modes list, else the gameplay level_modes. */
          int eligible = 1;
@@ -896,7 +904,7 @@ index 66fe8df..1d3a614 100644
          /* Never widen 2-player split-screen. */
          if (eligible && g_game_layout.ws_two_player_addr &&
              glue_peek16(g_game_layout.ws_two_player_addr) != 0)
-@@ -906,6 +1059,7 @@ static void widescreen_update_for_frame(void)
+@@ -906,6 +1060,7 @@ static void widescreen_update_for_frame(void)
      }
  
      gvdp_set_ws_extra(extra_px);
@@ -904,7 +912,7 @@ index 66fe8df..1d3a614 100644
      gvdp_set_bgdiag(s_ws_bgdiag_on);
  
      /* Arm the fixed 16:9 output canvas: while widescreen is on for a capable
-@@ -1242,6 +1396,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
+@@ -1242,6 +1397,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
      return ~genesis_state_crc32_update(UINT32_MAX, data, len);
  }
  
@@ -949,7 +957,7 @@ index 66fe8df..1d3a614 100644
  /* Reads the ROM file at path.  Allocates and returns a cc_u16l[] buffer
   * (host-native 16-bit, values byte-swapped from the big-endian ROM file).
   * *out_words receives the number of 16-bit words; *raw_bytes receives the
-@@ -1507,6 +1699,40 @@ static uint64_t sram_content_hash(void)
+@@ -1507,6 +1700,40 @@ static uint64_t sram_content_hash(void)
  /* FNV-1a-64 over the active region of s_framebuf (the verified raw VDP output,
   * never the present-time color copy). Shared by the fixed-frame [FBHASH] path
   * and the state-anchored [MODEHASH] path. */
@@ -990,7 +998,15 @@ index 66fe8df..1d3a614 100644
  static uint64_t framebuf_active_hash(void)
  {
      uint64_t h = 0xCBF29CE484222325ULL;
-@@ -2234,6 +2460,8 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
+@@ -2230,10 +2457,16 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
+ 
+         RecompLauncherCGameInfo gi;
+         memset(&gi, 0, sizeof gi);
++#if defined(__APPLE__) && defined(GENESIS_MACOS_BUNDLE)
++        /* Dashboard picks (including Quit) use the host's absolute user cache. */
++        gi.rom_cache_path = rom_cfg_path;
++#endif
+         gi.name                 = g_game_spec.display_name;
          gi.region               = "NTSC-U (USA)";
          gi.expected_crc         = g_game_spec.expected_rom_crc32;
          gi.has_expected_crc     = g_game_spec.expected_rom_crc32 != 0;
@@ -999,7 +1015,28 @@ index 66fe8df..1d3a614 100644
  #ifdef RECOMP_LAUNCHER_HAS_ROM_REVISIONS
          /* The same game-owned allowlist drives the picker and CLI gate.
           * Digests and labels are borrowed only while the launcher runs. */
-@@ -3087,6 +3315,25 @@ int main(int argc, char *argv[])
+@@ -2830,6 +3063,20 @@ int main(int argc, char *argv[])
+         snprintf(rc, sizeof rc, "rom-%s.cfg",
+                  g_game_spec.short_name ? g_game_spec.short_name : "game");
+         snprintf(rom_cfg_path, sizeof rom_cfg_path, "%s", exe_relative(rc));
++#if defined(__APPLE__) && defined(GENESIS_MACOS_BUNDLE)
++        /* Import an older launcher's sidecar only when no user cache exists. */
++        if (access(rom_cfg_path, F_OK) != 0 && errno == ENOENT) {
++            char legacy[600], saved[1024];
++            snprintf(legacy, sizeof legacy, "%srom.cfg", s_exe_dir);
++            if (rom_cfg_read(legacy, saved, sizeof saved) && access(saved, R_OK) == 0) {
++                FILE *dst = fopen(rom_cfg_path, "wx");
++                if (dst) {
++                    fprintf(dst, "%s\n", saved);
++                    fclose(dst);
++                }
++            }
++        }
++#endif
+     }
+     if (g_game_spec.video && !app_config_set_video_default(g_game_spec.video_default))
+         fprintf(stderr, "[config] ignoring invalid video_default \"%s\"; widescreen stays opt-in\n",
+@@ -3087,6 +3334,25 @@ int main(int argc, char *argv[])
              return 1;
          }
      }
@@ -1025,7 +1062,7 @@ index 66fe8df..1d3a614 100644
  
      if(replay_path) {
  #if RECOMP_LAUNCHER
-@@ -3288,7 +3535,8 @@ int main(int argc, char *argv[])
+@@ -3288,7 +3554,8 @@ int main(int argc, char *argv[])
      {
          RecompRuntimeUiStandardConfig cfg = {0};
          s_runtime_ui.window = window; s_runtime_ui.renderer = renderer; s_runtime_ui.texture = texture;
@@ -1035,7 +1072,7 @@ index 66fe8df..1d3a614 100644
          if (game_video_viewport_enabled(g_game_spec.video)) s_runtime_ui.view_mode = RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
          cfg.menu.title = g_game_spec.display_name; cfg.menu.subtitle = "Genesis runtime settings"; cfg.menu.theme = "genesis";
          cfg.menu.callbacks.context = &s_runtime_ui; cfg.menu.callbacks.get_value = runtime_ui_get;
-@@ -3304,7 +3552,9 @@ int main(int argc, char *argv[])
+@@ -3304,7 +3571,9 @@ int main(int argc, char *argv[])
              cfg.features &= ~RECOMP_RUNTIME_UI_STANDARD_VIEW_MODE;
          }
          {
@@ -1046,7 +1083,7 @@ index 66fe8df..1d3a614 100644
              if (game_video_has_viewport(g_game_spec.video)) {
                  memcpy(items,s_video_mod_items,sizeof s_video_mod_items); count=2;
              }
-@@ -3729,6 +3979,7 @@ session_begin:;
+@@ -3729,6 +3998,7 @@ session_begin:;
  
          int overlay_request = 0;
          SDL_Event ev;
@@ -1054,7 +1091,7 @@ index 66fe8df..1d3a614 100644
          while (window_poll_event(&ev)) {
              if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
                  genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
-@@ -4261,6 +4512,7 @@ session_begin:;
+@@ -4261,6 +4531,7 @@ session_begin:;
           * drift-fragile â€” any timing change slides content past the sample
           * points (see GENESIS_ACCURACY_BURNDOWN.md item 8). Prefer
           * --hash-on-mode for a pacing-invariant regression guard. */
@@ -1062,7 +1099,7 @@ index 66fe8df..1d3a614 100644
          if (hash_frames > 0 && (frame_num % hash_frames) == 0) {
              fprintf(stderr, "[FBHASH] frame=%u w=%d h=%d hash=0x%016llX\n",
                      frame_num, s_screen_width, s_screen_height,
-@@ -4311,7 +4563,15 @@ session_begin:;
+@@ -4311,7 +4582,15 @@ session_begin:;
  #endif
              ) {
              int ow, oh; SDL_GetRendererOutputSize(renderer, &ow, &oh);
@@ -1079,7 +1116,7 @@ index 66fe8df..1d3a614 100644
          }
  #endif
          int ui_open = 0;
-@@ -4423,7 +4683,7 @@ session_begin:;
+@@ -4423,7 +4702,7 @@ session_begin:;
              }
              peer_view_was_active = peer_view_is_active;
          }
@@ -1088,7 +1125,7 @@ index 66fe8df..1d3a614 100644
  #if GENESIS_HAS_RECOMP_NET
          /* Process the peer INPUT and emit our CONFIRM before the blocking
           * present, so confirmation delivery overlaps vsync as well. */
-@@ -4478,7 +4738,7 @@ session_begin:;
+@@ -4478,7 +4757,7 @@ session_begin:;
                  }
                  SDL_Rect active={0,0,s_screen_width,s_screen_height};
                  SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
