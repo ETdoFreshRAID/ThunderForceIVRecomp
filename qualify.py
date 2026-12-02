@@ -49,7 +49,7 @@ def main():
             '[video]\nwidescreen = 0\nwidescreen_adaptive = 0\n'
         )
         video = work/'video.csv'
-        env = dict(os.environ, TF4_VIDEO_HASHES=str(video), TF4_COMPARE_RGB565='1',
+        env = dict(os.environ, TF4_RUN_AS_ORIGINAL="1", TF4_VIDEO_HASHES=str(video), TF4_COMPARE_RGB565='1',
                    GENESIS_USER_DIR=str(profile), SDL_RENDER_DRIVER='software',
                    SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         runner=args.runner.resolve()

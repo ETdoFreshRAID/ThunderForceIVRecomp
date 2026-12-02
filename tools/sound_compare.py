@@ -100,7 +100,7 @@ def run_native(runner, rom, route, frames, work, timeout=3600):
             last = pressed
     (work / 'route.input').write_text('\n'.join(script) + '\n')
     dump = work / 'native.snd'
-    env = dict(os.environ, GENESIS_AUDIO_WRITEDUMP=str(dump),
+    env = dict(os.environ, GENESIS_USER_DIR=str(work), SDL_VIDEODRIVER='dummy', TF4_RUN_AS_ORIGINAL='1', GENESIS_AUDIO_WRITEDUMP=str(dump),
                SDL_RENDER_DRIVER='software', SDL_AUDIODRIVER='dummy')
     with (work / 'runner.log').open('wb') as log:
         subprocess.run([str(runner), str(rom), '--turbo', '--no-launcher', '--input-script',

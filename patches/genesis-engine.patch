@@ -108,10 +108,10 @@ index 12b26b0..0301564 100644
                                       * force a full tile redraw filling the margins (0 = off) */
  } GameRamLayoutCfg;
 diff --git a/runner/app_config.c b/runner/app_config.c
-index 1f3f7f8..16262bc 100644
+index 1f3f7f8..5a32e4e 100644
 --- a/runner/app_config.c
 +++ b/runner/app_config.c
-@@ -35,6 +35,15 @@ void app_config_defaults(void)
+@@ -35,12 +35,22 @@ void app_config_defaults(void)
      g_app_config.integer_scale    = 0;
      g_app_config.widescreen       = 0;
      g_app_config.widescreen_cells = 8;
@@ -127,7 +127,22 @@ index 1f3f7f8..16262bc 100644
      g_app_config.custom_widescreen = s_default_custom_widescreen;
      g_app_config.custom_aspect = s_default_custom_aspect;
      g_app_config.presentation_rate = 0;
-@@ -147,6 +156,10 @@ int app_config_load(const char *path)
+     g_app_config.audio_filter_bypass = 0;
+     g_app_config.volume           = 100;
+     g_app_config.audio_freq       = 48000;
++    g_app_config.run_as_original = 0;
+     g_app_config.skip_launcher    = 0;
+     g_app_config.rewind_enabled   = 1;
+     g_app_config.rewind_depth     = 60;
+@@ -113,6 +123,7 @@ int app_config_load(const char *path)
+             char *name = s + 1;
+             if      (!strcmp(name, "video"))    section = 0;
+             else if (!strcmp(name, "audio"))    section = 1;
++            else if (!strcmp(name, "gameplay")) section = 6;
+             else if (!strcmp(name, "launcher")) section = 2;
+             else if (!strcmp(name, "mods.widescreen")) section = 3;
+             else if (!strcmp(name, "rewind"))   section = 4;
+@@ -147,6 +158,10 @@ int app_config_load(const char *path)
              else if (!strcmp(key, "integer_scale"))    g_app_config.integer_scale    = atoi(val);
              else if (!strcmp(key, "widescreen"))       g_app_config.widescreen       = atoi(val);
              else if (!strcmp(key, "widescreen_cells")) g_app_config.widescreen_cells = atoi(val);
@@ -138,7 +153,27 @@ index 1f3f7f8..16262bc 100644
              else if (!strcmp(key,"presentation_rate")) {
                  int rate=atoi(val);
                  g_app_config.presentation_rate=rate==120 || rate==144 || rate==-1?rate:0;
-@@ -234,6 +247,8 @@ int app_config_save(const char *path)
+@@ -173,6 +188,8 @@ int app_config_load(const char *path)
+             else if (!strcmp(key, "interval")) g_app_config.rewind_interval = atoi(val);
+         } else if (section == 5) {
+             if (!strcmp(key,"enabled")) g_app_config.replay_diagnostics=atoi(val)!=0;
++        } else if (section == 6) {
++            if (!strcmp(key, "run_as_original")) g_app_config.run_as_original = atoi(val) != 0;
+         } else if (section >= 10 && section < 10 + INPUT_MAX_PLAYERS) {
+             PlayerInput *pi = &g_input_map.p[section - 10];
+             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
+@@ -213,8 +230,10 @@ static void write_player(FILE *f, int player)
+ void app_config_reload_preserving_mods(const char *path)
+ {
+     int on=g_app_config.custom_widescreen,aspect=g_app_config.custom_aspect,diagnostics=g_app_config.replay_diagnostics;
++    int original = g_app_config.run_as_original;
+     int rate=g_app_config.presentation_rate,bypass=g_app_config.audio_filter_bypass;
+     app_config_load(path);
++    g_app_config.run_as_original = original;
+     g_app_config.presentation_rate=rate;g_app_config.audio_filter_bypass=bypass;
+     g_app_config.custom_widescreen=on;g_app_config.custom_aspect=aspect;
+     g_app_config.replay_diagnostics=diagnostics;
+@@ -234,6 +253,8 @@ int app_config_save(const char *path)
      fprintf(f, "integer_scale = %d\n",    g_app_config.integer_scale);
      fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
      fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
@@ -147,11 +182,19 @@ index 1f3f7f8..16262bc 100644
      fprintf(f, "presentation_rate = %d\n\n", g_app_config.presentation_rate);
      fprintf(f, "[audio]\n");
      fprintf(f, "volume = %d\n",           g_app_config.volume);
+@@ -246,6 +267,7 @@ int app_config_save(const char *path)
+             g_app_config.rewind_interval);
+     fprintf(f, "[mods.widescreen]\nenabled = %d\naspect = %s\n\n",
+             g_app_config.custom_widescreen, app_config_aspect_mode(g_app_config.custom_aspect));
++    fprintf(f, "[gameplay]\nrun_as_original = %d\n\n", g_app_config.run_as_original);
+     fprintf(f,"[mods.diagnostics]\nenabled = %d\n\n",g_app_config.replay_diagnostics);
+ 
+     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
 diff --git a/runner/app_config.h b/runner/app_config.h
-index 6babc61..d2d8c97 100644
+index 6babc61..1584505 100644
 --- a/runner/app_config.h
 +++ b/runner/app_config.h
-@@ -26,6 +26,8 @@ typedef struct AppConfig {
+@@ -26,10 +26,13 @@ typedef struct AppConfig {
      int integer_scale;      /* 1 = whole-number output scale, square pixels */
      int widescreen;         /* 0 = 4:3, 1 = 16:9 (only if the game is ws_capable) */
      int widescreen_cells;   /* extra 8px cells per side in widescreen */
@@ -160,6 +203,11 @@ index 6babc61..d2d8c97 100644
      /* Opt-in custom scene renderer, independent of the legacy VDP view. */
      int custom_widescreen;
      int custom_aspect;      /* 0 adaptive, 1 16:9, 2 21:9, 3 32:9 */
+     int presentation_rate; /* 0 off, 120, 144, -1 display; host only */
++    int run_as_original;    /* use cartridge timing even during heavy combat */
+     /* audio */
+     int volume;             /* 0..100 */
+     int audio_freq;         /* requested host-device rate, Hz */
 diff --git a/runner/audio/event_queue.c b/runner/audio/event_queue.c
 index 44819fe..87c5986 100644
 --- a/runner/audio/event_queue.c
@@ -329,10 +377,10 @@ index 40fffe7..7d6df47 100644
       * with size=0 (everything stays as recompiled C); oracle builds
       * use this to swap interpreter execution for native execution
 diff --git a/runner/glue.c b/runner/glue.c
-index 4eee55c..7d7ca72 100644
+index 4eee55c..a96556f 100644
 --- a/runner/glue.c
 +++ b/runner/glue.c
-@@ -759,8 +759,178 @@ static int     s_game_yielded_break = 0;
+@@ -759,8 +759,228 @@ static int     s_game_yielded_break = 0;
  /* Called from DoCycles (inside Iterate). Runs game code for a chunk. */
  static cc_u32f s_chunk_cycles = 0;  /* budget for current chunk */
  
@@ -342,6 +390,43 @@ index 4eee55c..7d7ca72 100644
 +static uint64_t tf4_raster_master;
 +static uint64_t tf4_cpu_master = (((262u-192u+159u)*3420u+1004u)/7u+40u)*7u;
 +static uint64_t tf4_refresh_at=((((262u-192u+159u)*3420u+1004u)/7u+40u)/128u+1u)*128u*7u;
++static unsigned tf4_irq_depth;
++static int tf4_smooth_gameplay;
++/* One missing gameplay update may borrow at most one NTSC frame of CPU
++ * work. A late simulation cannot turn a busy loop into an unbounded step. */
++enum { TF4_CATCHUP_CYCLES = 125000 };
++static unsigned catchup_left;
++static int catchup_used;
++static int waiting_for_irq;
++
++void tf4_allow_catchup(int enabled)
++{
++    tf4_smooth_gameplay = enabled;
++    if (!enabled) catchup_left = 0;
++}
++
++int tf4_cpu_boost_active(void) { return tf4_smooth_gameplay; }
++
++/* Keep interrupt service and CPU ownership of the sound bus at cartridge
++ * speed so gameplay acceleration does not shorten the Z80's bus windows. */
++static int tf4_borrowing_cycles(void)
++{
++    return catchup_left && !tf4_irq_depth && !g_machine.bus.z80_busreq;
++}
++static unsigned tf4_cpu_ticks(unsigned cpu_cycles)
++{
++    return tf4_borrowing_cycles() ? 0u : cpu_cycles * 7u;
++}
++
++static void tf4_cpu_advance(unsigned cpu_cycles)
++{
++    tf4_cpu_master += tf4_cpu_ticks(cpu_cycles);
++    if (catchup_left) {
++        unsigned spent = cpu_cycles < catchup_left ? cpu_cycles : catchup_left;
++        catchup_left -= spent;
++    }
++}
++
 +void tf4_dma_master(unsigned clocks) { tf4_cpu_master += clocks; }
 +uint64_t tf4_master_now(void) { return tf4_cpu_master; }
 +unsigned tf4_beam_master(void) { return (unsigned)(tf4_cpu_master % 3420u); }
@@ -359,7 +444,7 @@ index 4eee55c..7d7ca72 100644
 +            if(!carry) clocks+=subtract ? 2u : 4u;
 +            if(subtract) dividend-=threshold;
 +        }
-+        if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++        if(tf4_cpu_master+tf4_cpu_ticks(clocks)>=tf4_refresh_at)tf4_refresh_at+=896u;
 +    }
 +    g_cycle_accumulator+=clocks;
 +    g_audio_cycle_counter+=clocks;
@@ -378,27 +463,30 @@ index 4eee55c..7d7ca72 100644
 +        if(divisor>=0) { if(dividend>=0) clocks-=2; else clocks+=2; }
 +        for(unsigned bit=0;bit<15;++bit) { quotient>>=1; if(!(quotient&1u)) clocks+=2; }
 +    } else clocks+=4;
-+    if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++    if(tf4_cpu_master+tf4_cpu_ticks(clocks)>=tf4_refresh_at)tf4_refresh_at+=896u;
 +    g_cycle_accumulator+=clocks;
 +    g_audio_cycle_counter+=clocks;
 +}
 +/* A register-count shift's internal cycles defer a refresh stall they
 + * cross, as the reference core models it. */
 +void tf4_skip_refresh(unsigned clocks) {
-+    if(tf4_cpu_master+7ull*clocks>=tf4_refresh_at)tf4_refresh_at+=896u;
++    if(tf4_cpu_master+tf4_cpu_ticks(clocks)>=tf4_refresh_at)tf4_refresh_at+=896u;
 +}
 +static uint32_t tf4_last_stamp;
 +static int tf4_clock_started;
 +static int tf4_pacing;
 +
 +static uint64_t tf4_vint_at,tf4_hint_at;
-+static unsigned tf4_irq_depth;
++
 +static uint32_t tf4_current_pc;
 +static unsigned tf4_last_sr_write_charge;
 +void tf4_queue_irq(int level, unsigned offset)
 +{
 +    uint64_t *when=level==6?&tf4_vint_at:&tf4_hint_at;
-+    if (!*when) *when=tf4_raster_master+offset;
++    if (!*when) {
++        *when = tf4_raster_master + offset;
++        if (level == 6) catchup_used = 0;
++    }
 +}
 +
 +static int tf4_take_irq(unsigned pc)
@@ -407,6 +495,16 @@ index 4eee55c..7d7ca72 100644
 +    if (tf4_vint_at && (g_machine.vdp.reg[1]&0x20u) && tf4_cpu_master>=tf4_vint_at && mask<6) level=6;
 +    else if (tf4_hint_at && (g_machine.vdp.reg[0]&0x10u) && tf4_cpu_master>=tf4_hint_at && mask<4) level=4;
 +    if(!level || tf4_irq_depth) return 0;
++    if (level == 6 && tf4_smooth_gameplay) {
++        /* The cartridge waits in STOP after finishing gameplay. Reaching
++         * V-int before STOP is the direct missed-deadline signal. */
++        if (!waiting_for_irq && !catchup_used) {
++            catchup_left = TF4_CATCHUP_CYCLES;
++            catchup_used = 1;
++        }
++        if (!waiting_for_irq && catchup_left) return 0;
++        catchup_left = 0;
++    }
 +    if(level==6){tf4_vint_at=0;g_machine.vdp.vint_pending=0;}else tf4_hint_at=0;
 +    unsigned sr=g_cpu.SR, old_rte=g_rte_pending, old_split=recomp_interrupt_context_enter();
 +    g_cpu.A[7]-=6;
@@ -415,13 +513,13 @@ index 4eee55c..7d7ca72 100644
 +    unsigned arrival=(unsigned)(tf4_cpu_master%(3420u*262u));
 +    unsigned phase=(arrival/7u+10u-(tf4_last_sr_write_charge%10u))%10u;
 +    tf4_last_sr_write_charge=0;
-+    tf4_cpu_master+=(50u+(10u-phase)%10u)*7u;
++    tf4_cpu_advance(50u+(10u-phase)%10u);
 +    g_rte_pending=0;
 +    ++tf4_irq_depth;
 +    if(level==6)g_game_spec.call_vblank();else g_game_spec.call_hblank();
 +    /* Charge the RTE itself before the interrupted instruction resumes. */
 +    if(g_audio_cycle_counter>=tf4_last_stamp)
-+        tf4_cpu_master+=(uint64_t)(g_audio_cycle_counter-tf4_last_stamp)*7u;
++        tf4_cpu_advance(g_audio_cycle_counter-tf4_last_stamp);
 +    tf4_last_stamp=g_audio_cycle_counter;
 +    --tf4_irq_depth;
 +    if(g_cpu.PC!=(pc&0xffffffu)) {
@@ -435,8 +533,9 @@ index 4eee55c..7d7ca72 100644
 +
 +void tf4_stop_wait(void)
 +{
++    waiting_for_irq = 1;
 +    uint32_t pc=tf4_current_pc+4u;
-+    tf4_cpu_master+=7ull*(g_audio_cycle_counter-tf4_last_stamp);
++    tf4_cpu_advance(g_audio_cycle_counter-tf4_last_stamp);
 +    tf4_last_stamp=g_audio_cycle_counter;
 +    while (!tf4_take_irq(pc)) {
 +        if(tf4_vint_at && (g_machine.vdp.reg[1]&0x20u) && tf4_vint_at<tf4_raster_master && ((g_cpu.SR>>8)&7)<6) {
@@ -448,9 +547,10 @@ index 4eee55c..7d7ca72 100644
 +            tf4_last_stamp=g_audio_cycle_counter;
 +        }
 +    }
++    waiting_for_irq = 0;
 +}
 +static unsigned tf4_access_cost;
-+unsigned tf4_read_strobe(void){ return tf4_access_cost*7u; }
++unsigned tf4_read_strobe(void){ return tf4_cpu_ticks(tf4_access_cost); }
 +/* Diagnostic per-instruction 68K trace: TF4_68K_TRACE=<path> for wall frames
 + * TF4_68K_FROM..TF4_68K_TO, stamped on the 68K master clock. */
 +static void tf4_trace_68k(unsigned pc)
@@ -473,19 +573,15 @@ index 4eee55c..7d7ca72 100644
 +    if (!s_interleave_active || s_in_vblank_service) return;
 +    unsigned now = g_audio_cycle_counter;
 +    if (tf4_clock_started && now >= tf4_last_stamp)
-+        tf4_cpu_master += 7ull*(now-tf4_last_stamp);
++        tf4_cpu_advance(now-tf4_last_stamp);
 +    tf4_clock_started = 1;
 +    tf4_last_stamp = now;
-+    /* An interrupt still pending when a handler's RTE drops the mask is taken
-+     * straight away, before the interrupted instruction runs; the raster is
-+     * brought up to the CPU first so a line that began during the RTE has
-+     * raised its interrupt. */
-+    do {
++    /* RTE restores SR and acknowledges an already pending interrupt before
++     * the raster scheduler advances past the instruction. Otherwise a new
++     * H-int during its final cycles can be merged with the older request. */
++    for (;;) {
 +        while (tf4_cpu_master >= tf4_raster_master) {
 +            tf4_pacing = 1;
-+            /* A real cooperative yield: restart the bus watchdog's window, as
-+             * the cycle-budget path does, or normal traffic accumulates over
-+             * thousands of frames into a false hang report. */
 +            s_watchdog_counter = 0;
 +            yield_to_main(GLUE_YIELD_BUDGET);
 +            tf4_pacing = 0;
@@ -493,14 +589,16 @@ index 4eee55c..7d7ca72 100644
 +        }
 +        tf4_current_pc=pc;
 +        g_cpu.PC=pc;
-+    } while (tf4_take_irq(pc));
++        if (!tf4_take_irq(pc)) break;
++        while (tf4_take_irq(pc)) {}
++    }
 +    tf4_access_cost=cost;
 +    tf4_last_sr_write_charge=0;
 +    if (tf4_cpu_master >= tf4_refresh_at) {
 +        tf4_refresh_at = tf4_cpu_master + 128u*7u;
 +        tf4_cpu_master += 2u*7u;
 +    }
-+    if (internal_clocks && tf4_cpu_master+7ull*internal_clocks>=tf4_refresh_at) tf4_refresh_at+=128u*7u;
++    if (internal_clocks && tf4_cpu_master+tf4_cpu_ticks(internal_clocks)>=tf4_refresh_at) tf4_refresh_at+=128u*7u;
 +    tf4_trace_68k(pc);
 +}
  void glue_run_game_chunk(uint32_t cycles)
@@ -511,7 +609,7 @@ index 4eee55c..7d7ca72 100644
      /* Existing adapters qualify their first CPU yield while held. An adapter
       * with a completed-raster contract must instead keep doing native work. */
      if (s_state_parked && !g_game_spec.state_boundary_at_frame_end) return;
-@@ -830,6 +1000,9 @@ void glue_run_game_chunk(uint32_t cycles)
+@@ -830,6 +1050,9 @@ void glue_run_game_chunk(uint32_t cycles)
  uint64_t g_chunk_yield_count = 0;
  static void check_cycle_budget(void)
  {
@@ -521,7 +619,7 @@ index 4eee55c..7d7ca72 100644
      if (s_interleave_active && !s_in_vblank_service) {
          uint32_t now = g_audio_cycle_counter;
          if (s_main_cpu_divisor > 1 && !s_irq_in_progress && now > s_budget_cyc_seen) {
-@@ -876,6 +1049,10 @@ static void check_cycle_budget(void)
+@@ -876,6 +1099,10 @@ static void check_cycle_budget(void)
   * the V-int at all. */
  void glue_sr_written(void)
  {
@@ -532,7 +630,7 @@ index 4eee55c..7d7ca72 100644
      if (s_interleave_active && !s_in_vblank_service && latched_vint_unmasked()) {
          s_watchdog_counter = 0;
          yield_to_main(GLUE_YIELD_IRQPOLL);
-@@ -950,6 +1127,8 @@ static int interleave_irq_on(void) {
+@@ -950,6 +1177,8 @@ static int interleave_irq_on(void) {
   * write stamps at the raster cursor of delivery, advancing per-instruction
   * from there, exactly like hardware. */
  uint32_t g_68k_stamp_rebase = 0;
@@ -541,7 +639,7 @@ index 4eee55c..7d7ca72 100644
  extern uint32_t machine_z80_stamp(void);   /* raster cursor, master cycles */
  
  static void own_deliver_vint(GVDP *vdp)
-@@ -1384,6 +1563,7 @@ void glue_yield_for_vblank(void)
+@@ -1384,6 +1613,7 @@ void glue_yield_for_vblank(void)
   * frame. True WaitForVint sites still use glue_yield_for_vblank(). */
  void glue_yield_for_interrupt_poll(void)
  {
@@ -549,7 +647,7 @@ index 4eee55c..7d7ca72 100644
      if (s_in_vblank_service || !s_main_fiber)
          return;
  
-@@ -1806,6 +1986,7 @@ static int      s_spin_count = 0;
+@@ -1806,6 +2036,7 @@ static int      s_spin_count = 0;
  
  static inline void spin_check(uint32_t byte_addr, int is_write)
  {
@@ -557,7 +655,7 @@ index 4eee55c..7d7ca72 100644
      if (is_write || s_in_vblank_service) {
          s_spin_addr  = 0;
          s_spin_count = 0;
-@@ -1849,7 +2030,11 @@ static inline int z80_domain_addr(uint32_t a)
+@@ -1849,7 +2080,11 @@ static inline int z80_domain_addr(uint32_t a)
  }
  static inline void z80_sync_for_68k_access(uint32_t a, unsigned bytes)
  {
@@ -570,7 +668,7 @@ index 4eee55c..7d7ca72 100644
      if (z80_domain_addr(a) || (bytes > 2 && z80_domain_addr(a + 2u)))
          machine_z80_sync_to(g_audio_cycle_counter * 7u + g_68k_stamp_rebase);
  }
-@@ -1918,6 +2103,7 @@ static int z80_no_progress_bound(uint32_t addr)
+@@ -1918,6 +2153,7 @@ static int z80_no_progress_bound(uint32_t addr)
  
  uint16_t m68k_read16(uint32_t byte_addr)
  {
@@ -578,7 +676,7 @@ index 4eee55c..7d7ca72 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 0, 0);
      bus_ring_push(byte_addr, 1);
-@@ -1947,6 +2133,7 @@ static uint32_t s_z80poll_last_addr = 0;
+@@ -1947,6 +2183,7 @@ static uint32_t s_z80poll_last_addr = 0;
  static int      s_z80poll_streak    = 0;
  uint8_t m68k_read8(uint32_t byte_addr)
  {
@@ -586,7 +684,7 @@ index 4eee55c..7d7ca72 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 0, 0);
      bus_ring_push(byte_addr, 0);
-@@ -2045,8 +2232,23 @@ uint32_t m68k_read32(uint32_t byte_addr)
+@@ -2045,8 +2282,23 @@ uint32_t m68k_read32(uint32_t byte_addr)
      return ((uint32_t)hi << 16) | (uint32_t)lo;
  }
  
@@ -610,7 +708,7 @@ index 4eee55c..7d7ca72 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 1, val);
      bus_ring_push(byte_addr, 4);
-@@ -2066,6 +2268,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
+@@ -2066,6 +2318,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
  
  void m68k_write8(uint32_t byte_addr, uint8_t val)
  {
@@ -632,7 +730,7 @@ index ba1174a..a3324ed 100644
  #include "native_register_budget.h"
  static inline int genesis_native_register_span_ready(unsigned cycles,unsigned count)
 diff --git a/runner/main.c b/runner/main.c
-index 66fe8df..1a7ebcd 100644
+index 66fe8df..ae5f307 100644
 --- a/runner/main.c
 +++ b/runner/main.c
 @@ -11,6 +11,7 @@
@@ -679,32 +777,52 @@ index 66fe8df..1a7ebcd 100644
  #ifdef __ANDROID__
  /* The app files dir also holds savestates and RAM dumps with ROM-ish
   * extensions (native_save_N.bin, ramdump_native.bin) â€” a bare extension
-@@ -359,6 +389,8 @@ int runner_save_state_file(const char *path);
+@@ -345,6 +375,7 @@ static int s_ws_bar_black  = 1;   /* pillarbox bars: black (default); GENESIS_WS
+ static int s_frame_texture_filtered = 0; /* actual SDL texture scale mode */
+ static unsigned s_hd_scale=1;
+ static int s_hd_requested;
++extern void tf4_set_original_timing(int enabled);
+ #if RECOMP_LAUNCHER
+ typedef struct RuntimeUiContext {
+     SDL_Window *window;
+@@ -359,6 +390,13 @@ int runner_save_state_file(const char *path);
  int runner_load_state_file(const char *path);
  static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
  static const RecompRuntimeUiItem s_presentation_item={"video.presentation_rate","Mods","High refresh rate","Smooth camera and actors between original ticks; one tick of visual latency. Game and audio speed stay unchanged.",RECOMP_RUNTIME_UI_CHOICE,0,3,1,s_presentation_rates,4};
 +static const char *const s_fill_labels[]={"Off (bars)","Stretch","Zoom"};
++static const RecompRuntimeUiItem s_timing_item = {
++    "gameplay.run_as_original", "Gameplay", "Run as original",
++    "Use the original Genesis CPU speed, including slowdown during combat.",
++    RECOMP_RUNTIME_UI_BOOL, 0, 1, 1
++};
 +static const RecompRuntimeUiItem s_fill_item={"video.widescreen_fill","Display","Fill window","Extra width: bars, stretch, or zoom.",RECOMP_RUNTIME_UI_CHOICE,0,2,1,s_fill_labels,3};
  static const RecompRuntimeUiItem s_audio_filter_item={"audio.bypass_filter","Audio","Unfiltered audio","Bypass native hardware low-pass filters. A separate enhanced FM path retains its own sound.",RECOMP_RUNTIME_UI_BOOL,0,1,1};
  static const char *const s_mod_aspects[]={"Adaptive","16:9","21:9","32:9 (experimental)"};
  static const int s_hd_scales[]={1,2,4,8,16,32,64};
-@@ -386,6 +418,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
+@@ -386,6 +424,8 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
      else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
      else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
      else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
 +    else if (!strcmp(i->key,"video.widescreen_fill")) *out=g_app_config.widescreen_fill;
++    else if (!strcmp(i->key, "gameplay.run_as_original")) *out = g_app_config.run_as_original;
      else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
      else if (!strcmp(i->key,"video.internal_resolution")) {
          *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
-@@ -399,6 +432,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -398,7 +438,13 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+         if(v<0||v>6)return 0;
          g_app_config.internal_scale=s_hd_scales[v];return 1;
      }
++    if (!strcmp(i->key, "gameplay.run_as_original")) {
++        g_app_config.run_as_original = v != 0;
++        tf4_set_original_timing(g_app_config.run_as_original);
++        return 1;
++    }
      if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; s_quickstate_slot=v; return 1; }
 +    if (!strcmp(i->key,"video.widescreen_fill")) { if (v<0 || v>2) return 0; g_app_config.widescreen_fill=v; return 1; }
      if(!strcmp(i->key,"audio.bypass_filter")) {
          g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
      }
-@@ -429,6 +463,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -429,6 +475,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
          if (genesis_netplay_active()) return 0;
  #endif
          c->view_mode = v; s_ws_user_on = v != RECOMP_RUNTIME_UI_VIEW_NATIVE;
@@ -713,7 +831,7 @@ index 66fe8df..1a7ebcd 100644
          if (game_video_has_viewport(g_game_spec.video))
              g_game_spec.video->configure(v == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE ? "fit" : "off");
          if (v == RECOMP_RUNTIME_UI_VIEW_FIXED_16_9) s_ws_user_cells = 8;
-@@ -512,12 +548,39 @@ int runner_ws_set_user(int on)
+@@ -512,12 +560,39 @@ int runner_ws_set_user(int on)
      return s_ws_user_on;
  }
  
@@ -753,7 +871,7 @@ index 66fe8df..1a7ebcd 100644
  /* Width (px) of the fixed widescreen output canvas the VDP emits every frame. */
  static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
  /* Height (px) that makes that canvas width a true 16:9 frame. The canvas is
-@@ -525,6 +588,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
+@@ -525,6 +600,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
   * 224-line image into this height to fill the 16:9 window edge-to-edge â€”
   * gameplay full-bleed, menus pillarboxed inside it (see gvdp pillarbox). */
  static int ws_canvas_h(void) { return ws_canvas_w() * WS_ASPECT_H / WS_ASPECT_W; }
@@ -764,7 +882,7 @@ index 66fe8df..1a7ebcd 100644
  
  /* Expanded palette: 192 entries (64 CRAM Ã— 3 brightness levels).
   * colour_updated_cb converts each entry from Genesis format to ARGB8888. */
-@@ -589,6 +656,44 @@ static int display_logical_width(void)
+@@ -589,6 +668,44 @@ static int display_logical_width(void)
      return s_screen_width == 256 ? 320 : s_screen_width;
  }
  
@@ -809,7 +927,7 @@ index 66fe8df..1a7ebcd 100644
  static void update_render_logical_size(SDL_Renderer *renderer)
  {
      static SDL_Renderer *s_last_renderer = NULL;
-@@ -603,7 +708,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -603,7 +720,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
       * so the content fills the 16:9 window with no SDL letterbox. The authentic
       * 224-line frame scales into the 16:9 height; gameplay is full-bleed and
       * non-gameplay screens carry their pillarbox bars within the canvas. */
@@ -825,7 +943,7 @@ index 66fe8df..1a7ebcd 100644
          w = ws_canvas_w();
          /* Integer scale keeps the 224 lines unstretched (square pixels). */
          h = g_app_config.integer_scale ? display_logical_height() : ws_canvas_h();
-@@ -614,8 +726,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -614,8 +738,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
  
      /* The custom renderer sizes its canvas from the window, so it keeps the
       * fractional fill. */
@@ -841,7 +959,7 @@ index 66fe8df..1a7ebcd 100644
          /* SDL never scales below 1x, so a window smaller than the frame
           * would crop it; integer mode keeps the window at least 1x. */
          SDL_Window *window = SDL_RenderGetWindow(renderer);
-@@ -880,23 +997,60 @@ static void widescreen_update_for_frame(void)
+@@ -880,23 +1009,60 @@ static void widescreen_update_for_frame(void)
          /* Eligible-mode gate: EXACT game-mode match (NO masking). Prefer the
           * [widescreen] eligible_modes list, else the gameplay level_modes. */
          int eligible = 1;
@@ -904,7 +1022,7 @@ index 66fe8df..1a7ebcd 100644
          /* Never widen 2-player split-screen. */
          if (eligible && g_game_layout.ws_two_player_addr &&
              glue_peek16(g_game_layout.ws_two_player_addr) != 0)
-@@ -906,6 +1060,7 @@ static void widescreen_update_for_frame(void)
+@@ -906,6 +1072,7 @@ static void widescreen_update_for_frame(void)
      }
  
      gvdp_set_ws_extra(extra_px);
@@ -912,7 +1030,7 @@ index 66fe8df..1a7ebcd 100644
      gvdp_set_bgdiag(s_ws_bgdiag_on);
  
      /* Arm the fixed 16:9 output canvas: while widescreen is on for a capable
-@@ -1242,6 +1397,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
+@@ -1242,6 +1409,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
      return ~genesis_state_crc32_update(UINT32_MAX, data, len);
  }
  
@@ -957,7 +1075,7 @@ index 66fe8df..1a7ebcd 100644
  /* Reads the ROM file at path.  Allocates and returns a cc_u16l[] buffer
   * (host-native 16-bit, values byte-swapped from the big-endian ROM file).
   * *out_words receives the number of 16-bit words; *raw_bytes receives the
-@@ -1507,6 +1700,40 @@ static uint64_t sram_content_hash(void)
+@@ -1507,6 +1712,40 @@ static uint64_t sram_content_hash(void)
  /* FNV-1a-64 over the active region of s_framebuf (the verified raw VDP output,
   * never the present-time color copy). Shared by the fixed-frame [FBHASH] path
   * and the state-anchored [MODEHASH] path. */
@@ -998,7 +1116,7 @@ index 66fe8df..1a7ebcd 100644
  static uint64_t framebuf_active_hash(void)
  {
      uint64_t h = 0xCBF29CE484222325ULL;
-@@ -2230,10 +2457,16 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
+@@ -2230,10 +2469,16 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
  
          RecompLauncherCGameInfo gi;
          memset(&gi, 0, sizeof gi);
@@ -1015,7 +1133,7 @@ index 66fe8df..1a7ebcd 100644
  #ifdef RECOMP_LAUNCHER_HAS_ROM_REVISIONS
          /* The same game-owned allowlist drives the picker and CLI gate.
           * Digests and labels are borrowed only while the launcher runs. */
-@@ -2830,6 +3063,20 @@ int main(int argc, char *argv[])
+@@ -2830,12 +3075,27 @@ int main(int argc, char *argv[])
          snprintf(rc, sizeof rc, "rom-%s.cfg",
                   g_game_spec.short_name ? g_game_spec.short_name : "game");
          snprintf(rom_cfg_path, sizeof rom_cfg_path, "%s", exe_relative(rc));
@@ -1036,7 +1154,14 @@ index 66fe8df..1a7ebcd 100644
      }
      if (g_game_spec.video && !app_config_set_video_default(g_game_spec.video_default))
          fprintf(stderr, "[config] ignoring invalid video_default \"%s\"; widescreen stays opt-in\n",
-@@ -3087,6 +3334,25 @@ int main(int argc, char *argv[])
+                 g_game_spec.video_default);
+     app_config_defaults();
+     app_config_load(settings_ini);   /* also seeds g_input_map controller bindings */
++    tf4_set_original_timing(g_app_config.run_as_original || getenv("TF4_RUN_AS_ORIGINAL"));
+     if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
+ #if GENESIS_HAS_RECOMP_NET && RECOMP_LAUNCHER
+     {
+@@ -3087,6 +3347,25 @@ int main(int argc, char *argv[])
              return 1;
          }
      }
@@ -1062,7 +1187,7 @@ index 66fe8df..1a7ebcd 100644
  
      if(replay_path) {
  #if RECOMP_LAUNCHER
-@@ -3288,7 +3554,8 @@ int main(int argc, char *argv[])
+@@ -3288,7 +3567,8 @@ int main(int argc, char *argv[])
      {
          RecompRuntimeUiStandardConfig cfg = {0};
          s_runtime_ui.window = window; s_runtime_ui.renderer = renderer; s_runtime_ui.texture = texture;
@@ -1072,7 +1197,7 @@ index 66fe8df..1a7ebcd 100644
          if (game_video_viewport_enabled(g_game_spec.video)) s_runtime_ui.view_mode = RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
          cfg.menu.title = g_game_spec.display_name; cfg.menu.subtitle = "Genesis runtime settings"; cfg.menu.theme = "genesis";
          cfg.menu.callbacks.context = &s_runtime_ui; cfg.menu.callbacks.get_value = runtime_ui_get;
-@@ -3304,7 +3571,9 @@ int main(int argc, char *argv[])
+@@ -3304,12 +3584,15 @@ int main(int argc, char *argv[])
              cfg.features &= ~RECOMP_RUNTIME_UI_STANDARD_VIEW_MODE;
          }
          {
@@ -1083,7 +1208,13 @@ index 66fe8df..1a7ebcd 100644
              if (game_video_has_viewport(g_game_spec.video)) {
                  memcpy(items,s_video_mod_items,sizeof s_video_mod_items); count=2;
              }
-@@ -3729,6 +3998,7 @@ session_begin:;
+             if(g_game_spec.video && g_game_spec.video->interpolate)
+                 items[count++]=s_presentation_item;
++            items[count++]=s_timing_item;
+             items[count++]=s_audio_filter_item;
+             memcpy(items+count,s_hd_items,sizeof s_hd_items);++count;
+             if (!g_game_spec.state_unavailable_reason || !g_game_spec.state_unavailable_reason()) {
+@@ -3729,6 +4012,7 @@ session_begin:;
  
          int overlay_request = 0;
          SDL_Event ev;
@@ -1091,7 +1222,7 @@ index 66fe8df..1a7ebcd 100644
          while (window_poll_event(&ev)) {
              if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
                  genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
-@@ -4261,6 +4531,7 @@ session_begin:;
+@@ -4261,6 +4545,7 @@ session_begin:;
           * drift-fragile â€” any timing change slides content past the sample
           * points (see GENESIS_ACCURACY_BURNDOWN.md item 8). Prefer
           * --hash-on-mode for a pacing-invariant regression guard. */
@@ -1099,7 +1230,7 @@ index 66fe8df..1a7ebcd 100644
          if (hash_frames > 0 && (frame_num % hash_frames) == 0) {
              fprintf(stderr, "[FBHASH] frame=%u w=%d h=%d hash=0x%016llX\n",
                      frame_num, s_screen_width, s_screen_height,
-@@ -4311,7 +4582,15 @@ session_begin:;
+@@ -4311,7 +4596,15 @@ session_begin:;
  #endif
              ) {
              int ow, oh; SDL_GetRendererOutputSize(renderer, &ow, &oh);
@@ -1116,7 +1247,7 @@ index 66fe8df..1a7ebcd 100644
          }
  #endif
          int ui_open = 0;
-@@ -4423,7 +4702,7 @@ session_begin:;
+@@ -4423,7 +4716,7 @@ session_begin:;
              }
              peer_view_was_active = peer_view_is_active;
          }
@@ -1125,7 +1256,7 @@ index 66fe8df..1a7ebcd 100644
  #if GENESIS_HAS_RECOMP_NET
          /* Process the peer INPUT and emit our CONFIRM before the blocking
           * present, so confirmation delivery overlaps vsync as well. */
-@@ -4478,7 +4757,7 @@ session_begin:;
+@@ -4478,7 +4771,7 @@ session_begin:;
                  }
                  SDL_Rect active={0,0,s_screen_width,s_screen_height};
                  SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
@@ -1152,7 +1283,7 @@ index 3e146ce..b12cdef 100644
  
  /* ---- sections ---------------------------------------------------------------- */
 diff --git a/runner/video/genesis_bus.c b/runner/video/genesis_bus.c
-index bd712d9..a4ac8a8 100644
+index bd712d9..209160d 100644
 --- a/runner/video/genesis_bus.c
 +++ b/runner/video/genesis_bus.c
 @@ -1,3 +1,4 @@
@@ -1160,7 +1291,19 @@ index bd712d9..a4ac8a8 100644
  /*
   * genesis_bus.c — clean-room Genesis 68K + Z80 bus (see genesis_bus.h).
   * Original implementation from the documented memory map; no emulator code
-@@ -91,8 +92,8 @@ extern void glue_charge_68k_stall(uint32_t cycles);
+@@ -63,7 +64,10 @@ extern uint32_t machine_z80_stamp(void);      /* genesis_machine.c, master cycle
+  * stream in stamp space. glue.c sets this to (delivery_raster -
+  * counter*7) for the duration of the handler, 0 otherwise. */
+ extern uint32_t g_68k_stamp_rebase;
+-#define STAMP_68K() (g_audio_cycle_counter * 7u + g_68k_stamp_rebase)
++extern int tf4_cpu_boost_active(void);
++extern uint64_t tf4_master_now(void);
++extern unsigned tf4_read_strobe(void);
++#define STAMP_68K() (tf4_cpu_boost_active() ? (uint32_t)(tf4_master_now() % (262ull * 3420ull)) + tf4_read_strobe() : g_audio_cycle_counter * 7u + g_68k_stamp_rebase)
+ 
+ /* [SND-TRACE] sound-command lifecycle trace (defined in genesis_machine.c). */
+ extern uint8_t g_sndwatch[0x2000];
+@@ -91,8 +95,8 @@ extern void glue_charge_68k_stall(uint32_t cycles);
   * so this small synchronous model exists solely for CPU-visible status reads.
   * The bus exposes both overflow flags and keeps BUSY clear. */
  #define MASTER_CYCLES_PER_FRAME  (262ull * 3420ull)
@@ -1171,7 +1314,7 @@ index bd712d9..a4ac8a8 100644
  
  static uint64_t ym_abs_z80_stamp(void)
  {
-@@ -106,51 +107,119 @@ static uint64_t ym_abs_68k_stamp(void)
+@@ -106,51 +110,119 @@ static uint64_t ym_abs_68k_stamp(void)
             (uint64_t)STAMP_68K();
  }
  
@@ -1304,7 +1447,7 @@ index bd712d9..a4ac8a8 100644
  
      uint8_t reg = b->ym_addr[0];
      if (reg == 0x24u) {
-@@ -159,8 +228,7 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
+@@ -159,8 +231,7 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
          b->ym_timer_a_lo = val & 0x03u;
      } else if (reg == 0x26u) {
          b->ym_timer_b = val;
@@ -1314,7 +1457,7 @@ index bd712d9..a4ac8a8 100644
      } else if (reg == 0x27u) {
          /* Bits 4/5 clear timer A/B flags; bit 1 loads/runs timer B; bit 3
           * enables its overflow flag. RKA writes $3C (clear/stop), updates
-@@ -170,17 +238,15 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
+@@ -170,17 +241,15 @@ static void ym_write_side_effect(GenesisBus *b, uint8_t port, uint8_t val,
          b->ym_mode = val;
          /* The load edge starts A. A flag clear while loaded keeps its phase. */
          if ((val & 0x01u) && !b->ym_timer_a_running)
@@ -1335,7 +1478,7 @@ index bd712d9..a4ac8a8 100644
              }
              b->ym_timer_b_running = 1;
          } else {
-@@ -193,7 +259,7 @@ void gbus_init(GenesisBus *b, GVDP *vdp)
+@@ -193,7 +262,7 @@ void gbus_init(GenesisBus *b, GVDP *vdp)
  {
      memset(b, 0, sizeof(*b));
      b->vdp = vdp;
@@ -1344,7 +1487,7 @@ index bd712d9..a4ac8a8 100644
      b->z80_reset_off = 0;       /* Z80 starts held in reset                   */
      b->z80_busreq = 0;
  }
-@@ -388,13 +454,11 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
+@@ -388,13 +457,11 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
              return (uint16_t)(((uint16_t)b->z80_ram[off] << 8)
                                | b->z80_ram[(off + 1u) & 0x1FFFu]);
          }
@@ -1361,7 +1504,7 @@ index bd712d9..a4ac8a8 100644
          return 0xFFFFu;                          /* bank/PSG region: open bus  */
      }
      if (a >= 0xA10000u && a < 0xA10020u) return io_read(b, a);      /* I/O      */
-@@ -497,8 +561,10 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
+@@ -497,8 +564,10 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
      }
      if (a >= 0xA10000u && a < 0xA10020u) { io_write(b, a, (uint8_t)v); return; }
      if (a == 0xA11100u) { b->z80_busreq = (v & 0x0100) ? 1 : 0;
@@ -1372,7 +1515,7 @@ index bd712d9..a4ac8a8 100644
          /* Asserting the reset line (1->0) resets the Z80 core: it must restart
           * at $0000 on release. The actual core reset is deferred to step_z80
           * (the core lives in the scheduler). Without this the Z80 resumed from
-@@ -559,10 +625,8 @@ uint8_t gbus_z80_read(GenesisBus *b, uint16_t addr)
+@@ -559,10 +628,8 @@ uint8_t gbus_z80_read(GenesisBus *b, uint16_t addr)
  {
      if (addr < 0x4000u) return b->z80_ram[addr & 0x1FFFu];         /* RAM+mirror */
      /* YM2612 status: BUSY is clear; timer flags advance on scheduler time. */
@@ -1385,7 +1528,7 @@ index bd712d9..a4ac8a8 100644
      if (addr < 0x8000u) return 0xFFu;                               /* bank/PSG   */
      /* $8000-$FFFF: banked window into the 68K bus. */
      uint32_t a68 = ((uint32_t)b->z80_bank << 15) + (uint32_t)(addr - 0x8000u);
-@@ -578,9 +642,9 @@ void gbus_z80_write(GenesisBus *b, uint16_t addr, uint8_t val)
+@@ -578,9 +645,9 @@ void gbus_z80_write(GenesisBus *b, uint16_t addr, uint8_t val)
          uint8_t port = (uint8_t)(addr & 3);
          ym_write_side_effect(b, port, val, ym_abs_z80_stamp());
          CHIP_PC_Z80();
@@ -2508,7 +2651,7 @@ index 353ada4..58a0de9 100644
 +    *left  = vertical || (!from_right && window_x > 0);
 +    *right = vertical || (from_right && window_x < w);
 +}
-
+ 
  /* Widescreen Plane-B diagnostic (GENESIS_WS_BGDIAG): force Plane B's horizontal
   * scroll to a single constant (line-0) value on every scanline — removing the
 @@ -686,37 +1242,98 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
@@ -2695,14 +2838,14 @@ index 353ada4..58a0de9 100644
 @@ -795,7 +1420,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  int nib = (fx & 1) ? (byte & 0x0F) : (byte >> 4);
                  if (nib == 0) continue;            /* transparent             */
-
+ 
 -                if (drawn[sx]) { v->sprite_collision = 1; continue; } /* first wins */
 +                if (drawn[sx]) {
 +                    if (!strict || (sx >= offset && sx < offset + w_auth))
 +                        v->sprite_collision = 1;
 +                    continue;
 +                }
-
+ 
                  int ext=gvdp_sprite_palette_line(sz,(unsigned)tileno,(unsigned)pal);
                  if (!ext && sh_mode && pal == 3 && nib == 14) {        /* highlight op */
 @@ -809,16 +1438,22 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
@@ -2735,7 +2878,7 @@ index 353ada4..58a0de9 100644
 @@ -963,6 +1598,213 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
      }
  }
-
+ 
 +static void fetch_ws_backdrop(const GVDP *v, uint8_t *out, uint8_t *private_out,
 +    int count, uint16_t base, int wt, int ht, int x, int scroll, int py, int im2,
 +    unsigned dest_x, int boundary)
@@ -3261,7 +3404,7 @@ index 353ada4..58a0de9 100644
 +            }
 +#endif
          }
-
+ 
          /* Sprite layer (indexed in output-column space). */
 @@ -1346,5 +2325,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
                  out[xo] = (uint8_t)((px & 0x3F) + GVDP_PALETTE_SHADOW);

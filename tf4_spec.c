@@ -96,8 +96,16 @@ static int is_game_over_center_sprite(uint16_t attr, uint8_t size, int x)
     return x == -64 && size == 13 && (attr & 0x7FFF) == 0x0458;
 }
 
+/* Presentation and CPU timing are independent settings. */
+static int run_as_original;
+void tf4_set_original_timing(int enabled) { run_as_original = enabled != 0; }
+extern void tf4_allow_catchup(int enabled);
 static void prepare_widescreen_frame(uint64_t frame)
 {
+    int gameplay = glue_peek16(0xfff2fa) == 1 &&
+        (int16_t)glue_peek16(0xfff2f0) >= 0 && !glue_peek16(0xfff150) &&
+        !glue_peek16(0xfff302);
+    tf4_allow_catchup(!run_as_original && gameplay);
     (void)frame;
     const GVDP *v = &g_machine.vdp;
     int extra = gvdp_ws_content_extra(v);
