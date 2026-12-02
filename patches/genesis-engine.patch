@@ -1711,7 +1711,7 @@ index 9718e2f..d3a5863 100644
          m->master_cycle += MASTER_PER_LINE;
      }
 diff --git a/runner/video/genesis_vdp.c b/runner/video/genesis_vdp.c
-index 353ada4..b45d856 100644
+index 353ada4..5aa0fc8 100644
 --- a/runner/video/genesis_vdp.c
 +++ b/runner/video/genesis_vdp.c
 @@ -1,3 +1,6 @@
@@ -2126,7 +2126,7 @@ index 353ada4..b45d856 100644
      return irq;
  }
  
-@@ -631,6 +846,303 @@ void gvdp_set_ws_canvas(int canvas_w)
+@@ -631,6 +846,336 @@ void gvdp_set_ws_canvas(int canvas_w)
  /* Pillarbox bar colour: 0 = per-scanline backdrop (seamless), 1 = black. */
  static int s_ws_bar_black = 0;
  void gvdp_set_ws_bar_black(int black) { s_ws_bar_black = black ? 1 : 0; }
@@ -2139,6 +2139,9 @@ index 353ada4..b45d856 100644
 +void gvdp_set_ws_onscreen_only(int on) { s_ws_onscreen_only = on ? 1 : 0; }
 +
 +static int s_ws_periodic_planes[2];
++static int s_ws_plane_a_origin = -1;
++void gvdp_set_ws_plane_a_origin(int column) { s_ws_plane_a_origin = column; }
++
 +void gvdp_set_ws_periodic_planes(int plane_a, int plane_b)
 +{
 +    s_ws_periodic_planes[0] = plane_a;
@@ -2162,8 +2165,9 @@ index 353ada4..b45d856 100644
 +    WsPlaneSpan span = {-extra, width + extra};
 +    if (!extra || !s_ws_onscreen_only || s_ws_periodic_planes[layer]) return span;
 +
-+    int first = (-scroll) & (period - 1);
-+    int last = (width - 1 - scroll) & (period - 1);
++    int origin = layer == 0 && s_ws_plane_a_origin >= 0 ? s_ws_plane_a_origin : 0;
++    int first = (-scroll - origin) & (period - 1);
++    int last = (width - 1 - scroll - origin) & (period - 1);
 +    if (layer == 0 && first + width > period)
 +        return (WsPlaneSpan){0, width};
 +    if (first < extra) span.first = -first;
@@ -2175,6 +2179,26 @@ index 353ada4..b45d856 100644
 +/* Diagnostic: output rows whose left/right margins onscreen_only blacked out
 + * since the last call (gvdp_ws_take_blank_rows). */
 +static unsigned s_ws_blank_rows_l, s_ws_blank_rows_r;
++#ifdef GENESIS_WS_VERIFY_WRAP
++static FILE *s_ws_edge_log;
++static struct {
++    unsigned live, admitted, filtered, center_only, limited, drawn_pixels;
++    unsigned plane_cuts[2], plane_data[2], plane_blank[2];
++} s_ws_edges;
++
++void gvdp_ws_log_edges(FILE *stream, unsigned frame)
++{
++    if (frame && stream) {
++        fprintf(stream, "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
++                frame, s_ws_edges.live, s_ws_edges.admitted, s_ws_edges.filtered,
++                s_ws_edges.center_only, s_ws_edges.limited, s_ws_edges.drawn_pixels,
++                s_ws_edges.plane_cuts[0], s_ws_edges.plane_data[0], s_ws_edges.plane_blank[0],
++                s_ws_edges.plane_cuts[1], s_ws_edges.plane_data[1], s_ws_edges.plane_blank[1]);
++    }
++    memset(&s_ws_edges, 0, sizeof s_ws_edges);
++    s_ws_edge_log = stream;
++}
++#endif
 +/* Output rows covered by a vertical window band (a HUD bar) since the last
 + * gvdp_ws_take_window_rows; counted whenever onscreen_only is on. */
 +static unsigned s_ws_window_rows, s_ws_empty_rows;
@@ -2341,10 +2365,17 @@ index 353ada4..b45d856 100644
 +static void ws_decide_sprites(const GVDP *v)
 +{
 +    int w = gvdp_screen_width(v), e = clamp_ws_extra(w);
++    int track = s_ws_onscreen_only && e > 0 && !MODE4_IM2(v);
 +    s_ws_show_valid = 0;
-+    if (!s_ws_onscreen_only || e <= 0 || MODE4_IM2(v)) {
++    if (!track) {
 +        s_ws_exact_history.count = s_ws_animated_history.count = 0;
++#ifdef GENESIS_WS_VERIFY_WRAP
++        /* Retain snapshots of centered scenes in the audit as well, so a
++         * missing continuity record is not mistaken for an empty SAT. */
++        if (!s_ws_edge_log || MODE4_IM2(v)) return;
++#else
 +        return;
++#endif
 +    }
 +    int h40 = MODE4_H40(v), entries = h40 ? 80 : 64;
 +    uint16_t base_mask = h40 ? 0xFC00u : 0xFE00u;
@@ -2360,22 +2391,24 @@ index 353ada4..b45d856 100644
 +        s[n].attr = vram_read_word(v, (uint16_t)(ent + 4)); s[n].size = (uint8_t)sz; s[n].still = 0;
 +        idx[n] = (uint8_t)link;
 +        /* Center-only overlays do not anchor other sprites in the margins. */
-+        vis[n] = (!s_ws_center_sprite || !s_ws_center_sprite(s[n].attr, s[n].size, s[n].x)) &&
++        vis[n] = track && (!s_ws_center_sprite || !s_ws_center_sprite(s[n].attr, s[n].size, s[n].x)) &&
 +                 y + s[n].h > 0 && y < 240 && x + s[n].w > -e && x < w + e;
 +        shown[n] = vis[n] && x + s[n].w > 0 && x < w;
 +        ++n;
 +        link = q[3] & 0x7F;
 +        if (link == 0 || link >= entries) break;
 +    }
-+    WsSpr exact[80];
-+    uint8_t exact_shown[80];
-+    memcpy(exact, s, n * sizeof(*exact));
-+    memcpy(exact_shown, shown, n * sizeof(*exact_shown));
-+    ws_track_sprites(exact, n, vis, exact_shown, &s_ws_exact_history, 0);
-+    ws_track_sprites(s, n, vis, shown, &s_ws_animated_history, 1);
-+    for (int i = 0; i < n; ++i) {
-+        if (!shown[i]) shown[i] = exact_shown[i];
-+        if (shown[i]) s_ws_show[idx[i]] = 1;
++    if (track) {
++        WsSpr exact[80];
++        uint8_t exact_shown[80];
++        memcpy(exact, s, n * sizeof(*exact));
++        memcpy(exact_shown, shown, n * sizeof(*exact_shown));
++        ws_track_sprites(exact, n, vis, exact_shown, &s_ws_exact_history, 0);
++        ws_track_sprites(s, n, vis, shown, &s_ws_animated_history, 1);
++        for (int i = 0; i < n; ++i) {
++            if (!shown[i]) shown[i] = exact_shown[i];
++            if (shown[i]) s_ws_show[idx[i]] = 1;
++        }
 +    }
 +#if defined(GENESIS_HEADLESS) && !defined(__wasm__)
 +    /* Headless replay evidence. Attributes include palette, priority and flip. */
@@ -2396,7 +2429,7 @@ index 353ada4..b45d856 100644
 +        }
 +    }
 +#endif
-+    s_ws_show_valid = 1;
++    s_ws_show_valid = track;
 +}
 +unsigned gvdp_ws_take_window_rows(void) { unsigned n = s_ws_window_rows; s_ws_window_rows = 0; return n; }
 +/* A margin segment where no plane cell and no sprite is opaque shows only the
@@ -2430,7 +2463,7 @@ index 353ada4..b45d856 100644
 
  /* Widescreen Plane-B diagnostic (GENESIS_WS_BGDIAG): force Plane B's horizontal
   * scroll to a single constant (line-0) value on every scanline — removing the
-@@ -686,37 +1198,77 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -686,37 +1231,98 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
      static uint8_t drawn[GVDP_MAX_WIDTH];
      memset(drawn, 0, (size_t)total);
  
@@ -2526,13 +2559,34 @@ index 353ada4..b45d856 100644
 +            int center_only = strict && s_ws_center_sprite && s_ws_center_sprite(attr, sz & 0xF, xword - 128);
 +            int clip_l = center_only ? offset : 0;
 +            int clip_r = center_only ? offset + w_auth : total;
++#ifdef GENESIS_WS_VERIFY_WRAP
++            int extra = clamp_ws_extra(w_auth);
++            int in_margin = s_ws_edge_log && extra && strict &&
++                ((screen_x < offset && screen_x + hsz * 8 > offset - extra) ||
++                 (screen_x + hsz * 8 > offset + w_auth && screen_x < offset + w_auth + extra));
++            int hardware_cells = draw_cells;
++#endif
 +            if (strict && !crosses_center &&
 +                (center_only || !s_ws_show_valid || !s_ws_show[list[k].link & 0x7F]))
 +                draw_cells = 0;
++#ifdef GENESIS_WS_VERIFY_WRAP
++            if (in_margin) {
++                /* Use the live hardware list and its budget as the reference
++                 * for intersecting sprites, independently of the SAT snapshot. */
++                if (crosses_center && !center_only &&
++                    (draw_cells != hardware_cells || clip_l != 0 || clip_r != total))
++                    abort();
++                ++s_ws_edges.live;
++                if (hardware_cells < hsz) ++s_ws_edges.limited;
++                if (center_only) ++s_ws_edges.center_only;
++                else if (hardware_cells > 0 && draw_cells == 0) ++s_ws_edges.filtered;
++                else if (draw_cells > 0) ++s_ws_edges.admitted;
++            }
++#endif
  
              int tile = attr & 0x07FF;
              int pal  = (attr >> 13) & 0x3;
-@@ -725,7 +1277,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -725,7 +1331,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              int vf   = (attr & 0x1000) != 0;
              int width = hsz * 8;
  
@@ -2541,7 +2595,7 @@ index 353ada4..b45d856 100644
              int celly = iy >> cell_h_shift, fy = iy & ((1 << cell_h_shift) - 1);
  
  #if GENESIS_BATCHED_PLANES
-@@ -736,7 +1288,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -736,7 +1342,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              /* Resolve sprite cell/row addresses once per eight output pixels.
               * VRAM is stable during this scanline call; no persistent cache or
               * invalidation/state migration is involved. */
@@ -2550,7 +2604,7 @@ index 353ada4..b45d856 100644
                  int cellx = hf ? hsz - 1 - cell : cell;
                  int tileno = (tile + cellx * vsz + celly) & 0x07ff;
                  unsigned pattern_address=(unsigned)tileno*tile_bytes+(unsigned)fy*4u;
-@@ -751,10 +1303,14 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -751,10 +1357,14 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  unsigned visible=0;
                  for (int fx = 0; fx < 8; ++fx) {
                      int sx = screen_x + cell * 8 + fx;
@@ -2567,7 +2621,18 @@ index 353ada4..b45d856 100644
                      if (!ext && sh_mode && pal == 3 && nib == 14) {
                          s_spr_hilite_op[sx] = 1;
                          if(hd)gvdp_hd_operator((unsigned)sx,1,(unsigned)pri);
-@@ -782,9 +1338,9 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -769,6 +1379,10 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+                     }
+                     s_spr_hi[sx] = (uint8_t)pri;
+                     drawn[sx] = 1;
++#ifdef GENESIS_WS_VERIFY_WRAP
++                    if (in_margin && (sx < offset || sx >= offset + w_auth))
++                        ++s_ws_edges.drawn_pixels;
++#endif
+                 }
+                 if(visible) {
+                     int left=screen_x+cell*8,right=left+8,first=0;
+@@ -782,9 +1396,9 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              }
  #if !GENESIS_BATCHED_PLANES
              } else {
@@ -2579,7 +2644,7 @@ index 353ada4..b45d856 100644
                  int ix = hf ? (width - 1 - lx) : lx;
                  int cellx = ix >> 3, fx = ix & 7;
                  int tileno = (tile + cellx * vsz + celly) & 0x07FF;
-@@ -795,7 +1351,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -795,7 +1409,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  int nib = (fx & 1) ? (byte & 0x0F) : (byte >> 4);
                  if (nib == 0) continue;            /* transparent             */
 
@@ -2592,7 +2657,14 @@ index 353ada4..b45d856 100644
 
                  int ext=gvdp_sprite_palette_line(sz,(unsigned)tileno,(unsigned)pal);
                  if (!ext && sh_mode && pal == 3 && nib == 14) {        /* highlight op */
-@@ -812,13 +1372,15 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -809,16 +1427,22 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+                 }
+                 s_spr_hi[sx] = (uint8_t)pri;
+                 drawn[sx] = 1;
++#ifdef GENESIS_WS_VERIFY_WRAP
++                if (in_margin && (sx < offset || sx >= offset + w_auth))
++                    ++s_ws_edges.drawn_pixels;
++#endif
              }
  #endif
              }
@@ -2612,7 +2684,7 @@ index 353ada4..b45d856 100644
  }
  
  void gvdp_evaluate_scanline(GVDP *v, int line)
-@@ -963,6 +1525,147 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
+@@ -963,6 +1587,213 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
      }
  }
 
@@ -2644,12 +2716,51 @@ index 353ada4..b45d856 100644
 +    }
 +}
 +
++#ifdef GENESIS_WS_VERIFY_WRAP
++/* Sample the adjacent tile pixels on both sides of a finite-plane bound.
++ * Nontransparent data beyond a bound can also be from the far end of the
++ * plane. This counter records the ambiguity without treating it as valid. */
++static int ws_plane_ink(const GVDP *v, uint16_t base, int wt, int ht, int x, int py, int im2)
++{
++    int cell = im2 ? 16 : 8;
++    unsigned px = (unsigned)x % (unsigned)(wt * 8);
++    unsigned y = (unsigned)py % (unsigned)(ht * cell);
++    unsigned tile = vram_read_word(v, (uint16_t)(base + 2 * (y / cell * wt + px / 8)));
++    unsigned col = px % 8, row = y % cell;
++    if (tile & 0x0800) col ^= 7;
++    if (tile & 0x1000) row ^= (unsigned)(cell - 1);
++    uint16_t address = (uint16_t)((tile & 2047u) * cell * 4 + row * 4 + col / 2);
++    return (v->vram[address] >> ((1 - col % 2) * 4)) & 15;
++}
++
++static void ws_log_plane_bound(const GVDP *v, uint16_t base, int wt, int ht,
++                               int scroll, int py, int im2, int edge, int side)
++{
++    int dir = side ? 1 : -1;
++    int last_drawn = side ? edge - 1 : edge;
++    if (!ws_plane_ink(v, base, wt, ht, last_drawn - scroll, py, im2)) return;
++    ++s_ws_edges.plane_cuts[side];
++    if (ws_plane_ink(v, base, wt, ht, last_drawn + dir - scroll, py, im2))
++        ++s_ws_edges.plane_data[side];
++    else
++        ++s_ws_edges.plane_blank[side];
++}
++#endif
++
 +static void fetch_ws_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
 +    int count, uint16_t base, int wt, int ht, int x, int scroll, int py, int im2,
 +    unsigned layer, unsigned dest_x, WsPlaneSpan visible)
 +{
 +    int start = x > visible.first ? x : visible.first;
 +    int end = x + count < visible.end ? x + count : visible.end;
++#ifdef GENESIS_WS_VERIFY_WRAP
++    if (s_ws_edge_log && layer == 0) {
++        if (x < visible.first && x + count >= visible.first)
++            ws_log_plane_bound(v, base, wt, ht, scroll, py, im2, visible.first, 0);
++        if (x <= visible.end && x + count > visible.end)
++            ws_log_plane_bound(v, base, wt, ht, scroll, py, im2, visible.end, 1);
++    }
++#endif
 +    if (start != x || end != x + count) {
 +        if (gvdp_hd_capturing()) gvdp_hd_ineligible();
 +        if (layer == 1) {
@@ -2675,9 +2786,14 @@ index 353ada4..b45d856 100644
 +
 +#ifdef GENESIS_WS_VERIFY_WRAP
 +static unsigned long long s_ws_checked_scenery_pixels;
++static unsigned long long s_ws_checked_stream_pixels;
 +unsigned long long gvdp_ws_checked_scenery_pixels(void)
 +{
 +    return s_ws_checked_scenery_pixels;
++}
++unsigned long long gvdp_ws_checked_stream_pixels(void)
++{
++    return s_ws_checked_stream_pixels;
 +}
 +
 +/* Use direct VRAM addressing as an independent reference for the eight
@@ -2707,7 +2823,8 @@ index 353ada4..b45d856 100644
 +                'A' + layer, line, x, pixel, expected);
 +        abort();
 +    }
-+    ++s_ws_checked_scenery_pixels;
++    if (s_ws_periodic_planes[layer]) ++s_ws_checked_scenery_pixels;
++    else ++s_ws_checked_stream_pixels;
 +}
 +
 +/* Test the metadata that actually reaches the compositor. Compute the
@@ -2716,7 +2833,8 @@ index 353ada4..b45d856 100644
 +                            int x, int opaque)
 +{
 +    if (!opaque || !s_ws_onscreen_only || (x >= 0 && x < width)) return;
-+    unsigned origin = (unsigned)(-scroll) % (unsigned)period;
++    int start = foreground && s_ws_plane_a_origin >= 0 ? s_ws_plane_a_origin : 0;
++    unsigned origin = (unsigned)(-scroll - start) % (unsigned)period;
 +    int edge = x < 0 ? 0 : width - 1;
 +    int source = (int)((origin + (unsigned)edge) % (unsigned)period) + x - edge;
 +    if (source < 0 || source >= period || (foreground && origin + (unsigned)width > (unsigned)period)) {
@@ -2755,12 +2873,32 @@ index 353ada4..b45d856 100644
 +                                im2, layer, width + i, plane[width + i]);
 +    }
 +}
++
++static void verify_ws_stream_edges(const GVDP *v, int width, int extra,
++                                   uint16_t base, int wt, int ht, int line, int im2,
++                                   int scroll, const uint16_t *vsram, const uint8_t *plane)
++{
++    if (!extra || !s_ws_onscreen_only || s_ws_plane_a_origin < 0) return;
++    int period = wt * 8;
++    int seam = (s_ws_plane_a_origin + scroll) % period;
++    int left = seam ? seam - period : 0;
++    int end = left + period;
++    if (end < width) return;
++    int vs_mask = im2 ? 2047 : 1023;
++    int right = (REG_MODE3(v) & 4) ? (width - 1) / 16 * 2 : 0;
++    for (int i = 0; i < extra && i < 8; ++i) {
++        if (-1 - i >= left)
++            verify_ws_scenery_pixel(v,base,wt,ht,line,vsram[0] & vs_mask,im2,0,-1-i,plane[-1-i]);
++        if (width + i < end)
++            verify_ws_scenery_pixel(v,base,wt,ht,line,vsram[right] & vs_mask,im2,0,width+i,plane[width+i]);
++    }
++}
 +#endif
 +
  /* Preserve packed composition for ordinary colors. Private plane colors use
   * the same winner as native metadata; their owner already supplies shading,
   * so hardware shadow/highlight operators do not alter the private index. */
-@@ -982,6 +1685,7 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
+@@ -982,6 +1813,7 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
  
  static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
  {
@@ -2768,7 +2906,7 @@ index 353ada4..b45d856 100644
      /* These providers can publish private art/palettes or invoke arbitrary
       * host drawing. The original path owns them until they supply an explicit
       * immutable capture contract. No callback/status work has run on rejection. */
-@@ -999,6 +1703,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -999,6 +1831,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      row->shadow_mode=(uint8_t)(MODE4_SHI(v)!=0);
      row->diagnostic=(uint8_t)(s_ws_bgdiag!=0);
      row->private_planes=0;
@@ -2776,7 +2914,7 @@ index 353ada4..b45d856 100644
      row->diag_offset=row->diag_mask=0;
      if(presented)for(unsigned i=0;i<GVDP_HOST_PALETTE_SIZE;++i)row->host_palette[i]=0xFF000000u;
      gvdp_hd_begin_row(v,(unsigned)line,row->width,row->start,row->count,
-@@ -1018,11 +1723,19 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1018,11 +1851,19 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      int hs_a=vram_read_word(v,(uint16_t)(hbase+hidx*4))&1023;
      int hs_b=vram_read_word(v,(uint16_t)(hbase+(s_ws_bgdiag?0:hidx)*4+2))&1023;
      int two_cell=(REG_MODE3(v)&4)!=0,vs_mask=im2?2047:1023;
@@ -2797,7 +2935,7 @@ index 353ada4..b45d856 100644
      gvdp_hd_set_diagnostic(row->diagnostic,row->diag_offset,row->diag_mask);
  
      sprite_render_line(v,line,(int)row->width,(int)offset);
-@@ -1051,6 +1764,8 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1051,6 +1892,8 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      }
      unsigned end=row->start+block;
      row->private_planes=(uint8_t)(presented && s_ext_tiles != NULL);
@@ -2806,7 +2944,7 @@ index 353ada4..b45d856 100644
      for (int x=-extra,xo=(int)row->start;xo<(int)end;) {
          int boundary=x<0?0:x>=w?w+extra:((x>>4)+1)*16;
          if(boundary>w+extra)boundary=w+extra;
-@@ -1058,16 +1773,34 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1058,16 +1901,36 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
          int n=boundary-x,va=full_a,vb=full_b;
          if(two_cell) {
              int xc=x<0?0:x>=w?w-1:x,col=(xc>>4)*2;
@@ -2829,8 +2967,10 @@ index 353ada4..b45d856 100644
 +#ifdef GENESIS_WS_VERIFY_WRAP
 +    if (s_ws_periodic_planes[0])
 +        verify_ws_scenery_edges(v,w,extra,base_a,wt,ht,line,im2,0,VSL,row->plane_a+offset);
-+    else
++    else {
 +        verify_ws_plane_row(w,extra,wt*8,hs_a,1,row->plane_a+offset);
++        verify_ws_stream_edges(v,w,extra,base_a,wt,ht,line,im2,hs_a,VSL,row->plane_a+offset);
++    }
 +    if (s_ws_periodic_planes[1])
 +        verify_ws_scenery_edges(v,w,extra,base_b,wt,ht,line,im2,1,VSL,row->plane_b+offset);
 +    else
@@ -2845,7 +2985,7 @@ index 353ada4..b45d856 100644
      gvdp_hd_end_row();return (int)row->width;
  }
  int gvdp_capture_scanline(GVDP *v,int line,GVDPRasterRow *row)
-@@ -1094,6 +1827,8 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+@@ -1094,6 +1957,8 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
          if(row->diagnostic)for(unsigned x=start;x<start+row->count;++x)
              if(out[x]<GVDP_HOST_PALETTE_BASE && !((x-row->diag_offset)&row->diag_mask))
                  out[x]=(uint8_t)((out[x]&63u)+GVDP_PALETTE_SHADOW);
@@ -2854,7 +2994,7 @@ index 353ada4..b45d856 100644
      }
      return (int)row->width;
  }
-@@ -1103,8 +1838,24 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+@@ -1103,8 +1968,24 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
   * per raster line. Raster-indexed lookups (hscroll table, window boundary)
   * use the raster line; plane/sprite vertical addressing runs in double-res
   * space with 8x16 cells. */
@@ -2879,7 +3019,7 @@ index 353ada4..b45d856 100644
      int w = gvdp_screen_width(v);
      int content_extra = clamp_ws_extra(w);  /* genuine widened content per side; 0 = authentic */
      int content_block = w + 2 * content_extra;
-@@ -1123,6 +1874,24 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1123,6 +2004,24 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
      int content_start = pillar;
      int content_end = pillar + content_block;
      int right_bar = total - content_end;
@@ -2904,7 +3044,7 @@ index 353ada4..b45d856 100644
      gvdp_hd_begin_row(v,(unsigned)line,(unsigned)total,(unsigned)content_start,
                        (unsigned)content_block,backdrop,bar_idx,
                        (unsigned)gvdp_display_enabled(v),(unsigned)(MODE4_SHI(v)!=0));
-@@ -1156,8 +1925,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1156,8 +2055,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
       * double-res units (the game scrolls each split-screen viewport with
       * these). */
      int vs_mask = im2 ? 0x7FF : 0x3FF;
@@ -2915,7 +3055,7 @@ index 353ada4..b45d856 100644
  
      /* These registers cannot change while a completed scanline is rendered.
       * Resolve their row-invariant portions once rather than once per pixel. */
-@@ -1166,6 +1935,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1166,6 +2065,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
      int window_y = (wy & 0x1F) * 8;
      int window_h_right = (wx & 0x80) != 0;
      int window_v_in = (wy & 0x80) ? (rline >= window_y) : (rline < window_y);
@@ -2924,7 +3064,7 @@ index 353ada4..b45d856 100644
      int sh_mode = MODE4_SHI(v) != 0;
      gvdp_hd_set_diagnostic((unsigned)(s_ws_bgdiag!=0),(unsigned)(offset+hs_b),(unsigned)(wt*8-1));
  
-@@ -1206,6 +1977,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1206,6 +2107,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
       * covers two. Rendering runs after the line's CPU/Z80 slice, so VRAM
       * cannot change underneath this row; keep separate caches for A, B, and
       * window addressing so their independent tables never alias each other. */
@@ -2933,7 +3073,7 @@ index 353ada4..b45d856 100644
  #if GENESIS_BATCHED_PLANES
      uint8_t plane_a[GVDP_MAX_WIDTH], plane_b[GVDP_MAX_WIDTH];
      uint8_t private_a[GVDP_MAX_WIDTH], private_b[GVDP_MAX_WIDTH];
-@@ -1223,24 +1996,53 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1223,24 +2126,55 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              if (vmode_2cell) {
                  int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
                  int col = (xc >> 4) * 2;
@@ -2959,8 +3099,10 @@ index 353ada4..b45d856 100644
 +#ifdef GENESIS_WS_VERIFY_WRAP
 +        if (s_ws_periodic_planes[0])
 +            verify_ws_scenery_edges(v,w,content_extra,base_a,wt,ht,line,im2,0,VSL,plane_a+offset);
-+        else
++        else {
 +            verify_ws_plane_row(w,content_extra,wt*8,hs_a,1,plane_a+offset);
++            verify_ws_stream_edges(v,w,content_extra,base_a,wt,ht,line,im2,hs_a,VSL,plane_a+offset);
++        }
 +        if (s_ws_periodic_planes[1])
 +            verify_ws_scenery_edges(v,w,content_extra,base_b,wt,ht,line,im2,1,VSL,plane_b+offset);
 +        else
@@ -2993,7 +3135,7 @@ index 353ada4..b45d856 100644
  
  #if GENESIS_BATCHED_PLANES && GENESIS_NATIVE_COMPOSE
      if (batched_planes && !s_ws_bgdiag) {
-@@ -1252,6 +2054,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1252,6 +2186,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              compose_private_planes(out+content_start,plane_a+content_start,plane_b+content_start,
                  private_a+content_start,private_b+content_start,
                  s_spr_op+content_start,s_spr_hi+content_start,content_block);
@@ -3001,7 +3143,7 @@ index 353ada4..b45d856 100644
          gvdp_hd_end_row();return total;
      }
  #endif
-@@ -1270,8 +2073,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1270,8 +2205,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
          } else
  #endif
          {
@@ -3012,7 +3154,7 @@ index 353ada4..b45d856 100644
              /* Vertical scroll per plane (full, or per-16px-column 2-cell). */
              int vs_a, vs_b;
              if (vmode_2cell) {
-@@ -1280,8 +2083,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1280,8 +2215,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
                   * negative/out-of-range index. */
                  int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
                  int col = (xc >> 4) * 2;
@@ -3023,7 +3165,7 @@ index 353ada4..b45d856 100644
              } else {
                  vs_a = full_vs_a;
                  vs_b = full_vs_b;
-@@ -1294,13 +2097,46 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1294,13 +2229,46 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              if (x >= 0 && x < w && (window_h_in || window_v_in)) {
                  fetch_plane_pixel(v, &cache_w, base_w, win_wt, ht,
                                    x, line, im2, &a_idx, &a_op, &a_hi,0,(unsigned)xo);
@@ -3073,7 +3215,7 @@ index 353ada4..b45d856 100644
          }
 
          /* Sprite layer (indexed in output-column space). */
-@@ -1346,5 +2182,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1346,5 +2314,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
                  out[xo] = (uint8_t)((px & 0x3F) + GVDP_PALETTE_SHADOW);
          }
      }
@@ -3082,7 +3224,7 @@ index 353ada4..b45d856 100644
      gvdp_hd_end_row();return total;
  }
 diff --git a/runner/video/genesis_vdp.h b/runner/video/genesis_vdp.h
-index 1695d09..35e0cc2 100644
+index 1695d09..7c3ecec 100644
 --- a/runner/video/genesis_vdp.h
 +++ b/runner/video/genesis_vdp.h
 @@ -100,6 +100,17 @@ typedef struct GVDP {
@@ -3122,7 +3264,7 @@ index 1695d09..35e0cc2 100644
  /* Arm a FIXED 16:9 output canvas (in pixels) used for EVERY frame while
   * widescreen is on, decoupled from the per-frame content margin set by
   * gvdp_set_ws_extra(). Gameplay frames fill the canvas with widened content;
-@@ -262,6 +278,28 @@ void gvdp_set_ws_canvas(int canvas_w);
+@@ -262,6 +278,31 @@ void gvdp_set_ws_canvas(int canvas_w);
   * one wider background); 1 = opaque black (classic letterbox). The host picks
   * the user-facing default (see GENESIS_WS_BARS in main.c). */
  void gvdp_set_ws_bar_black(int black);
@@ -3140,6 +3282,9 @@ index 1695d09..35e0cc2 100644
 +/* The game can identify planes that contain circular scenery in this scene.
 + * Other planes keep the onscreen-only bounds for finite drawn objects. */
 +void gvdp_set_ws_periodic_planes(int plane_a, int plane_b);
++/* Physical Plane A column at the beginning of the game's live stream cache.
++ * Pass a negative column to use the default table bounds. */
++void gvdp_set_ws_plane_a_origin(int column);
 +void gvdp_ws_take_blank_rows(unsigned *left, unsigned *right);
 +/* onscreen_only: output rows a vertical window band (HUD) covered since the
 + * last call. A host can require a HUD before widening the next frame. */
@@ -3151,7 +3296,7 @@ index 1695d09..35e0cc2 100644
  /* Active output width including widescreen margins (the armed canvas when set,
   * else screen_width + 2*extra). */
  int  gvdp_active_width(const GVDP *v);
-@@ -284,6 +322,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out);
+@@ -284,6 +325,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out);
  typedef struct GVDPRasterRow {
      unsigned width, start, count, diag_offset, diag_mask;
      uint8_t backdrop, bar, display, shadow_mode, diagnostic, private_planes;

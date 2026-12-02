@@ -110,6 +110,18 @@ static void prepare_widescreen_frame(uint64_t frame)
     int periodic_scenery = extra && stage == 0 &&
         next_event >= STRITE_SCENERY_EVENTS_BEGIN && next_event <= STRITE_SCENERY_EVENTS_END;
     gvdp_set_ws_periodic_planes(periodic_scenery, periodic_scenery);
+    int plane_a_origin = -1;
+    if (extra && !periodic_scenery && (v->reg[2] & 0x38) == 0x30 &&
+        (v->reg[16] & 0x33) == 1 && glue_peek16(0xFFF26A)) {
+        /* $00444E-$00446A advances the physical column and writes four
+         * cells per strip. Forward scrolling writes the rightmost strip.
+         * Reverse scrolling writes the leftmost strip. */
+        unsigned column_bytes = glue_peek16(0xFFF24A);
+        unsigned reverse = glue_peek16(0xFFF266);
+        if (column_bytes < 128 && !(column_bytes & 7) && (reverse == 0 || reverse == 0xffff))
+            plane_a_origin = (int)((column_bytes * 4 + (reverse ? 0 : 32)) & 511u);
+    }
+    gvdp_set_ws_plane_a_origin(plane_a_origin);
     gvdp_set_ws_center_sprite_filter(extra && game_over_backdrop_active()
                                     ? is_game_over_center_sprite : NULL);
     if (s_flyer_x) {
