@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 PLATFORM=${1:?usage: package-raid.sh win|linux BUILD_OUTPUT_DIR OUTDIR [version]}
 DIR=${2:?build output dir (holds the executable and assets/)}
 OUT=${3:?output dir}
-VERSION=${4:-0.1.14}
+VERSION=${4:-0.1.15}
 case "$PLATFORM" in
   win)   EXE="$DIR/ThunderForceIVRecomp.exe"; SUFFIX=win64; EXTRA="$DIR/SDL2.dll" ;;
   linux) EXE="$DIR/ThunderForceIVRecomp";     SUFFIX=linux-x64; EXTRA= ;;

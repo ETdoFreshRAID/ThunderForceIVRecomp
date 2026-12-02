@@ -1711,7 +1711,7 @@ index 9718e2f..d3a5863 100644
          m->master_cycle += MASTER_PER_LINE;
      }
 diff --git a/runner/video/genesis_vdp.c b/runner/video/genesis_vdp.c
-index 353ada4..5aa0fc8 100644
+index 353ada4..58a0de9 100644
 --- a/runner/video/genesis_vdp.c
 +++ b/runner/video/genesis_vdp.c
 @@ -1,3 +1,6 @@
@@ -2126,7 +2126,7 @@ index 353ada4..5aa0fc8 100644
      return irq;
  }
  
-@@ -631,6 +846,336 @@ void gvdp_set_ws_canvas(int canvas_w)
+@@ -631,6 +846,347 @@ void gvdp_set_ws_canvas(int canvas_w)
  /* Pillarbox bar colour: 0 = per-scanline backdrop (seamless), 1 = black. */
  static int s_ws_bar_black = 0;
  void gvdp_set_ws_bar_black(int black) { s_ws_bar_black = black ? 1 : 0; }
@@ -2283,7 +2283,10 @@ index 353ada4..5aa0fc8 100644
 +static void ws_inherit_sprite(WsSpr *now, const WsSpr *prev, uint8_t *shown)
 +{
 +    if (*shown) return;
-+    unsigned still = now->x == prev->x && now->y == prev->y ? prev->still + 1u : 0u;
++    /* A uniquely matched animation is still updating while its object
++     * waits in place. Let its attached pieces share that live anchor. */
++    unsigned still = now->x == prev->x && now->y == prev->y &&
++        !((now->attr ^ prev->attr) & 0x07FF) ? prev->still + 1u : 0u;
 +    if (still < 60) { *shown = 2; now->still = (uint16_t)still; }
 +}
 +
@@ -2298,7 +2301,9 @@ index 353ada4..5aa0fc8 100644
 +            const WsSpr *prev = &history->entries[j];
 +            if (((s[i].attr ^ prev->attr) & 0x07FF) ||
 +                ws_sprite_distance(&s[i], prev, 16) < 0) continue;
-+            exact_prev[j] = 1;
++            /* A differently coloured copy of the same tile must not reserve
++             * this history entry against a compatible animated successor. */
++            if (!((s[i].attr ^ prev->attr) & 0xE000)) exact_prev[j] = 1;
 +            if (!match) match = prev;
 +            if (!match_animation) break;
 +        }
@@ -2346,7 +2351,13 @@ index 353ada4..5aa0fc8 100644
 +        for (int i = 0; i < n; ++i) {
 +            if (!vis[i] || shown[i] == 1) continue;
 +            for (int j = 0; j < n; ++j) {
-+                if (j == i || !shown[j] || !ws_near(&s[i], &s[j], 8)) continue;
++                if (j == i || !shown[j]) continue;
++                /* A tracked repeat of an anchored tile can be separated
++                 * by one tile plus a pixel of subpixel scroll rounding. */
++                int repeated = exact_now[i] && shown[j] == 1 &&
++                    s[i].attr == s[j].attr && s[i].size == s[j].size && s[i].y == s[j].y &&
++                    abs(s[i].x - s[j].x) <= s[i].w + 9;
++                if (!repeated && !ws_near(&s[i], &s[j], 8)) continue;
 +                if (shown[j] == 1 || !shown[i]) {
 +                    shown[i] = 1;
 +                    s[i].still = 0;
@@ -2463,7 +2474,7 @@ index 353ada4..5aa0fc8 100644
 
  /* Widescreen Plane-B diagnostic (GENESIS_WS_BGDIAG): force Plane B's horizontal
   * scroll to a single constant (line-0) value on every scanline — removing the
-@@ -686,37 +1231,98 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -686,37 +1242,98 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
      static uint8_t drawn[GVDP_MAX_WIDTH];
      memset(drawn, 0, (size_t)total);
  
@@ -2586,7 +2597,7 @@ index 353ada4..5aa0fc8 100644
  
              int tile = attr & 0x07FF;
              int pal  = (attr >> 13) & 0x3;
-@@ -725,7 +1331,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -725,7 +1342,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              int vf   = (attr & 0x1000) != 0;
              int width = hsz * 8;
  
@@ -2595,7 +2606,7 @@ index 353ada4..5aa0fc8 100644
              int celly = iy >> cell_h_shift, fy = iy & ((1 << cell_h_shift) - 1);
  
  #if GENESIS_BATCHED_PLANES
-@@ -736,7 +1342,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -736,7 +1353,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              /* Resolve sprite cell/row addresses once per eight output pixels.
               * VRAM is stable during this scanline call; no persistent cache or
               * invalidation/state migration is involved. */
@@ -2604,7 +2615,7 @@ index 353ada4..5aa0fc8 100644
                  int cellx = hf ? hsz - 1 - cell : cell;
                  int tileno = (tile + cellx * vsz + celly) & 0x07ff;
                  unsigned pattern_address=(unsigned)tileno*tile_bytes+(unsigned)fy*4u;
-@@ -751,10 +1357,14 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -751,10 +1368,14 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  unsigned visible=0;
                  for (int fx = 0; fx < 8; ++fx) {
                      int sx = screen_x + cell * 8 + fx;
@@ -2621,7 +2632,7 @@ index 353ada4..5aa0fc8 100644
                      if (!ext && sh_mode && pal == 3 && nib == 14) {
                          s_spr_hilite_op[sx] = 1;
                          if(hd)gvdp_hd_operator((unsigned)sx,1,(unsigned)pri);
-@@ -769,6 +1379,10 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -769,6 +1390,10 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                      }
                      s_spr_hi[sx] = (uint8_t)pri;
                      drawn[sx] = 1;
@@ -2632,7 +2643,7 @@ index 353ada4..5aa0fc8 100644
                  }
                  if(visible) {
                      int left=screen_x+cell*8,right=left+8,first=0;
-@@ -782,9 +1396,9 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -782,9 +1407,9 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              }
  #if !GENESIS_BATCHED_PLANES
              } else {
@@ -2644,7 +2655,7 @@ index 353ada4..5aa0fc8 100644
                  int ix = hf ? (width - 1 - lx) : lx;
                  int cellx = ix >> 3, fx = ix & 7;
                  int tileno = (tile + cellx * vsz + celly) & 0x07FF;
-@@ -795,7 +1409,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -795,7 +1420,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  int nib = (fx & 1) ? (byte & 0x0F) : (byte >> 4);
                  if (nib == 0) continue;            /* transparent             */
 
@@ -2657,7 +2668,7 @@ index 353ada4..5aa0fc8 100644
 
                  int ext=gvdp_sprite_palette_line(sz,(unsigned)tileno,(unsigned)pal);
                  if (!ext && sh_mode && pal == 3 && nib == 14) {        /* highlight op */
-@@ -809,16 +1427,22 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
+@@ -809,16 +1438,22 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
                  }
                  s_spr_hi[sx] = (uint8_t)pri;
                  drawn[sx] = 1;
@@ -2684,7 +2695,7 @@ index 353ada4..5aa0fc8 100644
  }
  
  void gvdp_evaluate_scanline(GVDP *v, int line)
-@@ -963,6 +1587,213 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
+@@ -963,6 +1598,213 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out,
      }
  }
 
@@ -2898,7 +2909,7 @@ index 353ada4..5aa0fc8 100644
  /* Preserve packed composition for ordinary colors. Private plane colors use
   * the same winner as native metadata; their owner already supplies shading,
   * so hardware shadow/highlight operators do not alter the private index. */
-@@ -982,6 +1813,7 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
+@@ -982,6 +1824,7 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
  
  static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
  {
@@ -2906,7 +2917,7 @@ index 353ada4..5aa0fc8 100644
      /* These providers can publish private art/palettes or invoke arbitrary
       * host drawing. The original path owns them until they supply an explicit
       * immutable capture contract. No callback/status work has run on rejection. */
-@@ -999,6 +1831,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -999,6 +1842,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      row->shadow_mode=(uint8_t)(MODE4_SHI(v)!=0);
      row->diagnostic=(uint8_t)(s_ws_bgdiag!=0);
      row->private_planes=0;
@@ -2914,7 +2925,7 @@ index 353ada4..5aa0fc8 100644
      row->diag_offset=row->diag_mask=0;
      if(presented)for(unsigned i=0;i<GVDP_HOST_PALETTE_SIZE;++i)row->host_palette[i]=0xFF000000u;
      gvdp_hd_begin_row(v,(unsigned)line,row->width,row->start,row->count,
-@@ -1018,11 +1851,19 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1018,11 +1862,19 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      int hs_a=vram_read_word(v,(uint16_t)(hbase+hidx*4))&1023;
      int hs_b=vram_read_word(v,(uint16_t)(hbase+(s_ws_bgdiag?0:hidx)*4+2))&1023;
      int two_cell=(REG_MODE3(v)&4)!=0,vs_mask=im2?2047:1023;
@@ -2935,7 +2946,7 @@ index 353ada4..5aa0fc8 100644
      gvdp_hd_set_diagnostic(row->diagnostic,row->diag_offset,row->diag_mask);
  
      sprite_render_line(v,line,(int)row->width,(int)offset);
-@@ -1051,6 +1892,8 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1051,6 +1903,8 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
      }
      unsigned end=row->start+block;
      row->private_planes=(uint8_t)(presented && s_ext_tiles != NULL);
@@ -2944,7 +2955,7 @@ index 353ada4..5aa0fc8 100644
      for (int x=-extra,xo=(int)row->start;xo<(int)end;) {
          int boundary=x<0?0:x>=w?w+extra:((x>>4)+1)*16;
          if(boundary>w+extra)boundary=w+extra;
-@@ -1058,16 +1901,36 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+@@ -1058,16 +1912,36 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
          int n=boundary-x,va=full_a,vb=full_b;
          if(two_cell) {
              int xc=x<0?0:x>=w?w-1:x,col=(xc>>4)*2;
@@ -2985,7 +2996,7 @@ index 353ada4..5aa0fc8 100644
      gvdp_hd_end_row();return (int)row->width;
  }
  int gvdp_capture_scanline(GVDP *v,int line,GVDPRasterRow *row)
-@@ -1094,6 +1957,8 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+@@ -1094,6 +1968,8 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
          if(row->diagnostic)for(unsigned x=start;x<start+row->count;++x)
              if(out[x]<GVDP_HOST_PALETTE_BASE && !((x-row->diag_offset)&row->diag_mask))
                  out[x]=(uint8_t)((out[x]&63u)+GVDP_PALETTE_SHADOW);
@@ -2994,7 +3005,7 @@ index 353ada4..5aa0fc8 100644
      }
      return (int)row->width;
  }
-@@ -1103,8 +1968,24 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
+@@ -1103,8 +1979,24 @@ int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
   * per raster line. Raster-indexed lookups (hscroll table, window boundary)
   * use the raster line; plane/sprite vertical addressing runs in double-res
   * space with 8x16 cells. */
@@ -3019,7 +3030,7 @@ index 353ada4..5aa0fc8 100644
      int w = gvdp_screen_width(v);
      int content_extra = clamp_ws_extra(w);  /* genuine widened content per side; 0 = authentic */
      int content_block = w + 2 * content_extra;
-@@ -1123,6 +2004,24 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1123,6 +2015,24 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
      int content_start = pillar;
      int content_end = pillar + content_block;
      int right_bar = total - content_end;
@@ -3044,7 +3055,7 @@ index 353ada4..5aa0fc8 100644
      gvdp_hd_begin_row(v,(unsigned)line,(unsigned)total,(unsigned)content_start,
                        (unsigned)content_block,backdrop,bar_idx,
                        (unsigned)gvdp_display_enabled(v),(unsigned)(MODE4_SHI(v)!=0));
-@@ -1156,8 +2055,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1156,8 +2066,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
       * double-res units (the game scrolls each split-screen viewport with
       * these). */
      int vs_mask = im2 ? 0x7FF : 0x3FF;
@@ -3055,7 +3066,7 @@ index 353ada4..5aa0fc8 100644
  
      /* These registers cannot change while a completed scanline is rendered.
       * Resolve their row-invariant portions once rather than once per pixel. */
-@@ -1166,6 +2065,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1166,6 +2076,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
      int window_y = (wy & 0x1F) * 8;
      int window_h_right = (wx & 0x80) != 0;
      int window_v_in = (wy & 0x80) ? (rline >= window_y) : (rline < window_y);
@@ -3064,7 +3075,7 @@ index 353ada4..5aa0fc8 100644
      int sh_mode = MODE4_SHI(v) != 0;
      gvdp_hd_set_diagnostic((unsigned)(s_ws_bgdiag!=0),(unsigned)(offset+hs_b),(unsigned)(wt*8-1));
  
-@@ -1206,6 +2107,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1206,6 +2118,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
       * covers two. Rendering runs after the line's CPU/Z80 slice, so VRAM
       * cannot change underneath this row; keep separate caches for A, B, and
       * window addressing so their independent tables never alias each other. */
@@ -3073,7 +3084,7 @@ index 353ada4..5aa0fc8 100644
  #if GENESIS_BATCHED_PLANES
      uint8_t plane_a[GVDP_MAX_WIDTH], plane_b[GVDP_MAX_WIDTH];
      uint8_t private_a[GVDP_MAX_WIDTH], private_b[GVDP_MAX_WIDTH];
-@@ -1223,24 +2126,55 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1223,24 +2137,55 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              if (vmode_2cell) {
                  int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
                  int col = (xc >> 4) * 2;
@@ -3135,7 +3146,7 @@ index 353ada4..5aa0fc8 100644
  
  #if GENESIS_BATCHED_PLANES && GENESIS_NATIVE_COMPOSE
      if (batched_planes && !s_ws_bgdiag) {
-@@ -1252,6 +2186,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1252,6 +2197,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              compose_private_planes(out+content_start,plane_a+content_start,plane_b+content_start,
                  private_a+content_start,private_b+content_start,
                  s_spr_op+content_start,s_spr_hi+content_start,content_block);
@@ -3143,7 +3154,7 @@ index 353ada4..5aa0fc8 100644
          gvdp_hd_end_row();return total;
      }
  #endif
-@@ -1270,8 +2205,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1270,8 +2216,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
          } else
  #endif
          {
@@ -3154,7 +3165,7 @@ index 353ada4..5aa0fc8 100644
              /* Vertical scroll per plane (full, or per-16px-column 2-cell). */
              int vs_a, vs_b;
              if (vmode_2cell) {
-@@ -1280,8 +2215,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1280,8 +2226,8 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
                   * negative/out-of-range index. */
                  int xc = x < 0 ? 0 : (x >= w ? w - 1 : x);
                  int col = (xc >> 4) * 2;
@@ -3165,7 +3176,7 @@ index 353ada4..5aa0fc8 100644
              } else {
                  vs_a = full_vs_a;
                  vs_b = full_vs_b;
-@@ -1294,13 +2229,46 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1294,13 +2240,46 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
              if (x >= 0 && x < w && (window_h_in || window_v_in)) {
                  fetch_plane_pixel(v, &cache_w, base_w, win_wt, ht,
                                    x, line, im2, &a_idx, &a_op, &a_hi,0,(unsigned)xo);
@@ -3215,7 +3226,7 @@ index 353ada4..5aa0fc8 100644
          }
 
          /* Sprite layer (indexed in output-column space). */
-@@ -1346,5 +2314,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+@@ -1346,5 +2325,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
                  out[xo] = (uint8_t)((px & 0x3F) + GVDP_PALETTE_SHADOW);
          }
      }
