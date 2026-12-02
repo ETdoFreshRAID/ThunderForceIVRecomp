@@ -301,20 +301,22 @@ index f64da7f..0c6d100 100644
  
  /* Defined in <prefix>_layout.c (auto-generated from game.toml). */
 diff --git a/runner/game_spec.h b/runner/game_spec.h
-index 40fffe7..7d6df47 100644
+index 40fffe7..f988eaa 100644
 --- a/runner/game_spec.h
 +++ b/runner/game_spec.h
-@@ -50,6 +50,9 @@ typedef struct GameSpec {
+@@ -50,6 +50,11 @@ typedef struct GameSpec {
       * enabled key): NULL or "off" keeps the renderer opt-in; "fit", "16:9",
       * "21:9" or "32:9" enables it. A saved choice, including off, still wins. */
      const char *video_default;
 +    /* Allow an extra zero-mode scene through the widescreen mode gate.
 +     * The raster and transition checks still apply. */
 +    int (*ws_zero_mode_scene_active)(void);
++    /* Optional presentation guard for scenes whose planes cannot be widened. */
++    int (*ws_center_scene)(void);
      unsigned logical_players;       /* 0 = native two ports; host input/UI capacity */
      void (*load_settings)(const char *settings_path);
      /* Game-owned additive features may compose with the common video provider. */
-@@ -306,6 +309,13 @@ typedef struct GameSpec {
+@@ -306,6 +311,13 @@ typedef struct GameSpec {
       * launch is then refused. NULL = nothing to adopt. */
      int       (*netplay_config_adopt)(const char *line);
  
@@ -1114,6 +1116,18 @@ index 3e146ce..b12cdef 100644
  #endif
  
  /* ---- sections ---------------------------------------------------------------- */
+diff --git a/runner/sim_step.c b/runner/sim_step.c
+index 5b530a1..3ced296 100644
+--- a/runner/sim_step.c
++++ b/runner/sim_step.c
+@@ -64,4 +64,7 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
+     }
+     if (hooks->pre_raster) hooks->pre_raster(hooks->ctx);
++    if (g_game_spec.ws_center_scene && gvdp_ws_content_extra(&g_machine.vdp) &&
++        g_game_spec.ws_center_scene())
++        gvdp_set_ws_extra(0);
+     glue_sched_frame_begin();        /* scheduler rule: busy-wait streaks restart */
+     machine_run_frame_ex(hooks->sink, hooks->sink_user, hooks->producer);
 diff --git a/runner/video/genesis_bus.c b/runner/video/genesis_bus.c
 index bd712d9..a4ac8a8 100644
 --- a/runner/video/genesis_bus.c
@@ -2330,7 +2344,7 @@ index 353ada4..6cc50a9 100644
 +        s[n].attr = vram_read_word(v, (uint16_t)(ent + 4)); s[n].size = (uint8_t)sz; s[n].still = 0;
 +        idx[n] = (uint8_t)link;
 +        /* Center-only overlays do not anchor other sprites in the margins. */
-+        vis[n] = (!s_ws_center_sprite || !s_ws_center_sprite(s[n].attr, s[n].size)) &&
++        vis[n] = (!s_ws_center_sprite || !s_ws_center_sprite(s[n].attr, s[n].size, s[n].x)) &&
 +                 y + s[n].h > 0 && y < 240 && x + s[n].w > -e && x < w + e;
 +        shown[n] = vis[n] && x + s[n].w > 0 && x < w;
 +        ++n;
@@ -2493,7 +2507,7 @@ index 353ada4..6cc50a9 100644
 +            /* The frame snapshot can filter offscreen candidates, but the
 +             * live line list always owns sprites crossing the authentic edge. */
 +            int crosses_center = screen_x < offset + w_auth && screen_x + hsz * 8 > offset;
-+            int center_only = strict && s_ws_center_sprite && s_ws_center_sprite(attr, sz & 0xF);
++            int center_only = strict && s_ws_center_sprite && s_ws_center_sprite(attr, sz & 0xF, xword - 128);
 +            int clip_l = center_only ? offset : 0;
 +            int clip_r = center_only ? offset + w_auth : total;
 +            if (strict && !crosses_center &&
@@ -2813,7 +2827,7 @@ index 1695d09..09364b7 100644
                                  const GVDPSpriteLayer *layer);
  void gvdp_set_host_sprites(GVDPHostSprites draw, void *user);
 +/* Optional presentation filter for sprites drawn within the native viewport. */
-+typedef int (*GVDPCenterSprite)(uint16_t attr, uint8_t size);
++typedef int (*GVDPCenterSprite)(uint16_t attr, uint8_t size, int x);
 +void gvdp_set_ws_center_sprite_filter(GVDPCenterSprite filter);
  /* Copy up to GVDP_HOST_PALETTE_SIZE final ARGB colors. NULL clears the
   * palette; unused slots are opaque black. Host colors obey sprite/plane
