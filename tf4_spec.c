@@ -45,6 +45,7 @@ enum {
     STRITE_FLYER_WIDTH = 32,
     STRITE_FLYER_HEIGHT = 16,
 };
+enum { STRITE_SCENERY_EVENTS_BEGIN = 0x064000, STRITE_SCENERY_EVENTS_END = 0x064248 };
 static int s_flyer_x;
 static int s_flyer_flip;
 
@@ -100,6 +101,15 @@ static void prepare_widescreen_frame(uint64_t frame)
     (void)frame;
     const GVDP *v = &g_machine.vdp;
     int extra = gvdp_ws_content_extra(v);
+    unsigned stage = glue_peek16(0xFFF0B8);
+    uint32_t next_event = glue_peek32(0xFFF276);
+    /* The opening clouds and the green-rock approach are streamed as
+     * circular scenery by the Strite script. The later ship sequences reuse
+     * the same VRAM tables for finite objects, so keep the normal bounds
+     * once the approach script advances. */
+    int periodic_scenery = extra && stage == 0 &&
+        next_event >= STRITE_SCENERY_EVENTS_BEGIN && next_event <= STRITE_SCENERY_EVENTS_END;
+    gvdp_set_ws_periodic_planes(periodic_scenery, periodic_scenery);
     gvdp_set_ws_center_sprite_filter(extra && game_over_backdrop_active()
                                     ? is_game_over_center_sprite : NULL);
     if (s_flyer_x) {
@@ -107,8 +117,8 @@ static void prepare_widescreen_frame(uint64_t frame)
         s_flyer_x = 0;
     }
     if (!extra || gvdp_screen_width(v) != 320 ||
-        glue_peek16(0xFFF0B8) != 0 ||                            /* Strite */
-        glue_peek32(0xFFF276) != STRITE_FLYER_EVENT ||           /* next event */
+        stage != 0 ||                                           /* Strite */
+        next_event != STRITE_FLYER_EVENT ||
         glue_peek16(0xFFF27E) != 0 ||                            /* scroll held */
         glue_peek16(0xFFF226) != STRITE_SCROLL_STEP ||
         glue_peek16(0xFFF228) != 0 ||
