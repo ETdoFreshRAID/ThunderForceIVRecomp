@@ -1,4 +1,4 @@
-Thunder Force IV Recomp 0.1.16
+Thunder Force IV Recomp 0.1.17
 ============================
 An unofficial, noncommercial native recompilation of the US Sega Genesis
 release of Lightening Force: Quest for the Darkstar. The project is
