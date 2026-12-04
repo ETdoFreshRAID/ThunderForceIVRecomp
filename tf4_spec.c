@@ -133,6 +133,27 @@ static int stream_tile(const GVDP *v, int physical_row, int column, uint16_t *en
     return 1;
 }
 
+/* Daser's wind is a scrolling, circular foreground plane. Its entire
+ * 64x32 table contains palette-2 high-priority sand patterns and holes.
+ * Check the live descriptors so finite objects later in the level still
+ * use the normal wrap guard. */
+static int daser_storm_plane(const GVDP *v)
+{
+    if ((v->reg[2] & 0x38) != 0x30 || (v->reg[16] & 0x33) != 1)
+        return 0;
+    int grains = 0;
+    for (unsigned pos = 0xc000; pos < 0xd000; pos += 2) {
+        unsigned tile = ((unsigned)v->vram[pos] << 8) | v->vram[pos + 1];
+        if (tile == 0xc000) continue;
+        unsigned id = tile & 0x7ff;
+        if ((tile & 0xe000) != 0xc000 ||
+            !((id >= 0x3e0 && id <= 0x3ef) || id == 0x3fe || id == 0x3ff))
+            return 0;
+        grains = 1;
+    }
+    return grains;
+}
+
 /* Presentation and CPU timing are independent settings. */
 static int run_as_original;
 void tf4_set_original_timing(int enabled) { run_as_original = enabled != 0; }
@@ -154,9 +175,10 @@ static void prepare_widescreen_frame(uint64_t frame)
      * once the approach script advances. */
     int periodic_scenery = extra && stage == 0 &&
         next_event >= STRITE_SCENERY_EVENTS_BEGIN && next_event <= STRITE_SCENERY_EVENTS_END;
-    gvdp_set_ws_periodic_planes(periodic_scenery, periodic_scenery);
+    int storm = extra && stage == 3 && daser_storm_plane(v);
+    gvdp_set_ws_periodic_planes(periodic_scenery || storm, periodic_scenery);
     int plane_a_origin = -1;
-    if (extra && !periodic_scenery && (v->reg[2] & 0x38) == 0x30 &&
+    if (extra && !periodic_scenery && !storm && (v->reg[2] & 0x38) == 0x30 &&
         (v->reg[16] & 0x33) == 1 && glue_peek16(0xFFF26A)) {
         /* $00444E-$00446A advances the physical column and writes four
          * cells per strip. Forward scrolling writes the rightmost strip.

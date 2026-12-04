@@ -21,13 +21,13 @@ The repository and packages contain no ROM, extracted game assets, or game data.
 The executable contains instructions translated from the cartridge and needs
 the original dump at run time.
 
-## 0.1.20 packages
+## 0.1.21 packages
 
 | Platform | ZIP | First launch |
 | --- | --- | --- |
-| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.20-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
-| Windows x64 | `ThunderForceIVRecomp-v0.1.20-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
-| Linux x64 | `ThunderForceIVRecomp-v0.1.20-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
+| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.21-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
+| Windows x64 | `ThunderForceIVRecomp-v0.1.21-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
+| Linux x64 | `ThunderForceIVRecomp-v0.1.21-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
 
 The Mac app is ad-hoc signed and has no Apple notarization. Verify the
 ZIP's SHA-256 against the release checksum before opening it. If macOS
@@ -74,6 +74,8 @@ The 4:3 playfield still defines game logic. Hitboxes and sprite limits follow th
 submit before reaching the original edge can still appear there.
 
 ## Gameplay timing
+
+The Ruin mech’s extra combat wait is skipped only in smooth timing. The Daser sandstorm extends into both widescreen margins.
 
 Smooth timing is on by default in every view. When the game misses its vertical-blank deadline, Auto lets the 68000 finish a bounded amount of gameplay work. Calm frames keep their cartridge timing. Combat outcomes and sound-effect timing can change. To play a reference recording or experience the cartridge’s slowdown, enable **Esc → Gameplay → Run as original**.
 
