@@ -106,7 +106,10 @@ static int map_top_row;
 
 static uint16_t map_cell(int strip, int row, int within)
 {
-    unsigned block = glue_peek8(0xff4000u + strip * 16 + row / 4);
+    /* Both cartridge strip loaders mask the source byte offset with
+     * $0FFF ($43FC/$442E). The map is a 256-strip ring, independent of
+     * the smaller VDP cache. */
+    unsigned block = glue_peek8(0xff4000u + ((unsigned)strip & 255u) * 16 + row / 4);
     return glue_peek16(0xff0000u + block * 32 + (row % 4 * 4 + within) * 2);
 }
 
@@ -114,21 +117,26 @@ static int stream_tile(const GVDP *v, int physical_row, int column, uint16_t *en
 {
     unsigned within = (unsigned)column & 3;
     int strip = first_map_strip + (column - (int)within) / 4;
-    if (strip < 0 || strip >= 256) return 0;
     /* $44DA and $453E choose a 32-cell vertical window into the 64-cell
      * metatile map. Check the adjoining cached strip before extending it. */
     int row = (map_top_row + ((physical_row-map_top_row)&31)) & 63;
     int neighbor = column < 0 ? 0 : 15;
     int edge = first_map_strip + neighbor;
-    if (edge < 0 || edge >= 256) return 0;
+    /* Vertical prefetch can replace four rows before the horizontal
+     * cursor changes. Both source halves address the same physical row;
+     * require all four live edge descriptors to identify its contents. */
     unsigned priority = 0;
+    int matches = 1, opposite_matches = 1;
     for (unsigned k = 0; k < 4; ++k) {
         unsigned cell = (first_cache_column + neighbor*4 + k) & 63;
         unsigned addr = 0xc000u + (physical_row*64 + cell)*2;
         unsigned actual = (v->vram[addr]<<8) | v->vram[addr+1];
-        if ((actual & 0x3fff) != (map_cell(edge,row,k) & 0x3fff)) return 0;
+        matches &= ((actual ^ map_cell(edge,row,k)) & 0x3fff) == 0;
+        opposite_matches &= ((actual ^ map_cell(edge,row ^ 32,k)) & 0x3fff) == 0;
+        if (!matches && !opposite_matches) return 0;
         if (k == within) priority = actual & 0xc000;
     }
+    if (!matches) row ^= 32;
     *entry = (map_cell(strip,row,within) & 0x3fff) | priority;
     return 1;
 }
@@ -154,6 +162,29 @@ static int daser_storm_plane(const GVDP *v)
     return grains;
 }
 
+/* The reactor is one finite Plane A image. Four flipped cells at the
+ * start of a row mirror the same row near its far end. When the map
+ * straddles column zero and the strip loader is disabled, this table
+ * supplies no unique world-space placement for the duplicated margins. */
+static int reactor_crosses_plane_seam(const GVDP *v)
+{
+    if ((v->reg[2] & 0x38) != 0x30 || (v->reg[16] & 0x33) != 1)
+        return 0;
+    for (unsigned row = 0; row < 32; ++row) {
+        const uint8_t *tiles = v->vram + 0xc000 + row * 128;
+        unsigned col = 0;
+        for (; col < 4; ++col) {
+            unsigned mirror = 56 - col;
+            unsigned a = tiles[2*col] * 256u + tiles[2*col+1];
+            unsigned b = tiles[2*mirror] * 256u + tiles[2*mirror+1];
+            if ((a ^ b) != 0x0800 || (b & 0x7ff) < 0x200 || (b & 0x7ff) >= 0x400)
+                break;
+        }
+        if (col == 4) return 1;
+    }
+    return 0;
+}
+
 /* Presentation and CPU timing are independent settings. */
 static int run_as_original;
 void tf4_set_original_timing(int enabled) { run_as_original = enabled != 0; }
@@ -168,6 +199,10 @@ static void prepare_widescreen_frame(uint64_t frame)
     const GVDP *v = &g_machine.vdp;
     int extra = gvdp_ws_content_extra(v);
     unsigned stage = glue_peek16(0xFFF0B8);
+    if (extra && stage == 9 && !glue_peek16(0xfff26a) && reactor_crosses_plane_seam(v)) {
+        gvdp_set_ws_extra(0);
+        extra = 0;
+    }
     uint32_t next_event = glue_peek32(0xFFF276);
     /* The opening clouds and the green-rock approach are streamed as
      * circular scenery by the Strite script. The later ship sequences reuse

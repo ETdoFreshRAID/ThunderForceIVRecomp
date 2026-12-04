@@ -21,13 +21,13 @@ The repository and packages contain no ROM, extracted game assets, or game data.
 The executable contains instructions translated from the cartridge and needs
 the original dump at run time.
 
-## 0.1.21 packages
+## 0.1.22 packages
 
 | Platform | ZIP | First launch |
 | --- | --- | --- |
-| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.21-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
-| Windows x64 | `ThunderForceIVRecomp-v0.1.21-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
-| Linux x64 | `ThunderForceIVRecomp-v0.1.21-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
+| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.22-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
+| Windows x64 | `ThunderForceIVRecomp-v0.1.22-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
+| Linux x64 | `ThunderForceIVRecomp-v0.1.22-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
 
 The Mac app is ad-hoc signed and has no Apple notarization. Verify the
 ZIP's SHA-256 against the release checksum before opening it. If macOS
@@ -51,6 +51,8 @@ blocks a verified copy, try opening it once, then go to **System Settings
 Under **Esc → System → Restart game**, press twice to cold-boot the current cartridge. Settings and the smooth/original timing choice carry over. The desktop app requests no controller vibration.
 
 On Linux, install the supplied share/applications and share/icons directories in your XDG data directory and make the extracted executable available on PATH for desktop-menu launching.
+
+Adaptive follows the cartridge’s scrolling map through the water and lava caves. The finite Stage 10 reactor stays centered where its map crosses the plane boundary.
 
 Rebind keyboard and gamepad controls in the launcher's Controls page.
 

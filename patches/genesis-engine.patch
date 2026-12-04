@@ -407,10 +407,10 @@ index 40fffe7..7d6df47 100644
       * with size=0 (everything stays as recompiled C); oracle builds
       * use this to swap interpreter execution for native execution
 diff --git a/runner/glue.c b/runner/glue.c
-index 4eee55c..776224b 100644
+index 4eee55c..a63ffa8 100644
 --- a/runner/glue.c
 +++ b/runner/glue.c
-@@ -759,8 +759,234 @@ static int     s_game_yielded_break = 0;
+@@ -759,8 +759,242 @@ static int     s_game_yielded_break = 0;
  /* Called from DoCycles (inside Iterate). Runs game code for a chunk. */
  static cc_u32f s_chunk_cycles = 0;  /* budget for current chunk */
  
@@ -561,12 +561,20 @@ index 4eee55c..776224b 100644
 +    return 1;
 +}
 +
++#ifdef TF4_REVIEW_MOVIE_AUDIT
++/* Only the native audit runner replays the v0.1.21 movie's historical
++ * preroll. Desktop and browser builds always use normal gameplay timing. */
++int tf4_review_mech_wait = 0;
++#endif
 +void tf4_stop_wait(void)
 +{
 +    /* The Ruin mech's combat effect optionally executes an extra STOP
 +     * before returning to the main loop. The main loop still waits for
 +     * vblank itself. Smooth mode omits only that redundant combat wait. */
 +    if (tf4_smooth_gameplay && tf4_current_pc == 0x0391c0 &&
++#ifdef TF4_REVIEW_MOVIE_AUDIT
++        !tf4_review_mech_wait &&
++#endif
 +        glue_peek16(0xfff0b8) == 1)
 +        return;
 +    waiting_for_irq = 1;
@@ -645,7 +653,7 @@ index 4eee55c..776224b 100644
      /* Existing adapters qualify their first CPU yield while held. An adapter
       * with a completed-raster contract must instead keep doing native work. */
      if (s_state_parked && !g_game_spec.state_boundary_at_frame_end) return;
-@@ -830,6 +1056,9 @@ void glue_run_game_chunk(uint32_t cycles)
+@@ -830,6 +1064,9 @@ void glue_run_game_chunk(uint32_t cycles)
  uint64_t g_chunk_yield_count = 0;
  static void check_cycle_budget(void)
  {
@@ -655,7 +663,7 @@ index 4eee55c..776224b 100644
      if (s_interleave_active && !s_in_vblank_service) {
          uint32_t now = g_audio_cycle_counter;
          if (s_main_cpu_divisor > 1 && !s_irq_in_progress && now > s_budget_cyc_seen) {
-@@ -876,6 +1105,10 @@ static void check_cycle_budget(void)
+@@ -876,6 +1113,10 @@ static void check_cycle_budget(void)
   * the V-int at all. */
  void glue_sr_written(void)
  {
@@ -666,7 +674,7 @@ index 4eee55c..776224b 100644
      if (s_interleave_active && !s_in_vblank_service && latched_vint_unmasked()) {
          s_watchdog_counter = 0;
          yield_to_main(GLUE_YIELD_IRQPOLL);
-@@ -950,6 +1183,8 @@ static int interleave_irq_on(void) {
+@@ -950,6 +1191,8 @@ static int interleave_irq_on(void) {
   * write stamps at the raster cursor of delivery, advancing per-instruction
   * from there, exactly like hardware. */
  uint32_t g_68k_stamp_rebase = 0;
@@ -675,7 +683,7 @@ index 4eee55c..776224b 100644
  extern uint32_t machine_z80_stamp(void);   /* raster cursor, master cycles */
  
  static void own_deliver_vint(GVDP *vdp)
-@@ -1384,6 +1619,7 @@ void glue_yield_for_vblank(void)
+@@ -1384,6 +1627,7 @@ void glue_yield_for_vblank(void)
   * frame. True WaitForVint sites still use glue_yield_for_vblank(). */
  void glue_yield_for_interrupt_poll(void)
  {
@@ -683,7 +691,7 @@ index 4eee55c..776224b 100644
      if (s_in_vblank_service || !s_main_fiber)
          return;
  
-@@ -1806,6 +2042,7 @@ static int      s_spin_count = 0;
+@@ -1806,6 +2050,7 @@ static int      s_spin_count = 0;
  
  static inline void spin_check(uint32_t byte_addr, int is_write)
  {
@@ -691,7 +699,7 @@ index 4eee55c..776224b 100644
      if (is_write || s_in_vblank_service) {
          s_spin_addr  = 0;
          s_spin_count = 0;
-@@ -1849,7 +2086,11 @@ static inline int z80_domain_addr(uint32_t a)
+@@ -1849,7 +2094,11 @@ static inline int z80_domain_addr(uint32_t a)
  }
  static inline void z80_sync_for_68k_access(uint32_t a, unsigned bytes)
  {
@@ -704,7 +712,7 @@ index 4eee55c..776224b 100644
      if (z80_domain_addr(a) || (bytes > 2 && z80_domain_addr(a + 2u)))
          machine_z80_sync_to(g_audio_cycle_counter * 7u + g_68k_stamp_rebase);
  }
-@@ -1918,6 +2159,7 @@ static int z80_no_progress_bound(uint32_t addr)
+@@ -1918,6 +2167,7 @@ static int z80_no_progress_bound(uint32_t addr)
  
  uint16_t m68k_read16(uint32_t byte_addr)
  {
@@ -712,7 +720,7 @@ index 4eee55c..776224b 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 0, 0);
      bus_ring_push(byte_addr, 1);
-@@ -1947,6 +2189,7 @@ static uint32_t s_z80poll_last_addr = 0;
+@@ -1947,6 +2197,7 @@ static uint32_t s_z80poll_last_addr = 0;
  static int      s_z80poll_streak    = 0;
  uint8_t m68k_read8(uint32_t byte_addr)
  {
@@ -720,7 +728,7 @@ index 4eee55c..776224b 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 0, 0);
      bus_ring_push(byte_addr, 0);
-@@ -2045,8 +2288,23 @@ uint32_t m68k_read32(uint32_t byte_addr)
+@@ -2045,8 +2296,23 @@ uint32_t m68k_read32(uint32_t byte_addr)
      return ((uint32_t)hi << 16) | (uint32_t)lo;
  }
  
@@ -744,7 +752,7 @@ index 4eee55c..776224b 100644
      byte_addr &= 0xFFFFFFu;
      watchdog_check(byte_addr, 1, val);
      bus_ring_push(byte_addr, 4);
-@@ -2066,6 +2324,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
+@@ -2066,6 +2332,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
  
  void m68k_write8(uint32_t byte_addr, uint8_t val)
  {

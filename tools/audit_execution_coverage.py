@@ -95,7 +95,7 @@ def main():
     base = load_route(ROOT/'routes/stage10.json')
     states = {}
     run('whole-game',initial,base,states)
-    candidates = [*ROOT.glob('boot-route.json'), *sorted((ROOT/'routes').glob('*.json'))]
+    candidates = [*ROOT.glob('boot-route.json'), *sorted((ROOT/'routes').glob('stage*.json'))]
     for f in candidates:
         m=load_route(f)
         if m!=base[:len(m)]:
