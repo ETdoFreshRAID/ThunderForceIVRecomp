@@ -261,12 +261,33 @@ static void prepare_widescreen_frame(uint64_t frame)
     gvdp_set_host_sprites(draw_strite_flyer, NULL);
 }
 
+/* The cartridge tests the Start edge at $30F8, sets the pause word at
+ * $318C and clears it at $34DE. Let its own handler perform both actions. */
+static uint16_t menu_pause_pad(int *request, uint16_t pad)
+{
+    const uint16_t start = 0x80;
+    int paused = glue_peek16(0xfff300) != 0;
+    if (!paused && (glue_peek16(0xfff2fa) != 1 || glue_peek16(0xfff150) ||
+                    glue_peek16(0xfff302) || (int16_t)glue_peek16(0xfff2f0) < 0)) {
+        *request = -1;
+        return pad;
+    }
+    /* An edge latched on the last poll may still be awaiting consumption. */
+    if (glue_peek8(0xfff123) & start) return pad & ~start;
+    if (paused == *request) {
+        *request = -1;
+        return pad;
+    }
+    return (glue_peek8(0xfff121) & start) ? (pad & ~start) : (pad | start);
+}
+
 /* The one supported image: the US cartridge (MK-1143), as in .recomp.json. */
 static const char *const k_rom_sha1[] = { "ab5bd9ddbfc07d860f44b9c72d098aef2581d1d8" };
 
 const GameSpec g_game_spec = {
     .display_name = "Lightening Force: Quest for the Darkstar",
     .ws_zero_mode_scene_active = game_over_backdrop_active,
+    .menu_pause_pad = menu_pause_pad,
     .on_frame_pre = prepare_widescreen_frame,
     .on_frame_post = trace_frame,
     .short_name = "TF4",

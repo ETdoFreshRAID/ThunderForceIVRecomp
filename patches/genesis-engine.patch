@@ -379,20 +379,24 @@ index f64da7f..0c6d100 100644
  
  /* Defined in <prefix>_layout.c (auto-generated from game.toml). */
 diff --git a/runner/game_spec.h b/runner/game_spec.h
-index 40fffe7..7d6df47 100644
+index 40fffe7..eb327fa 100644
 --- a/runner/game_spec.h
 +++ b/runner/game_spec.h
-@@ -50,6 +50,9 @@ typedef struct GameSpec {
+@@ -50,6 +50,13 @@ typedef struct GameSpec {
       * enabled key): NULL or "off" keeps the renderer opt-in; "fit", "16:9",
       * "21:9" or "32:9" enables it. A saved choice, including off, still wins. */
      const char *video_default;
 +    /* Allow an extra zero-mode scene through the widescreen mode gate.
 +     * The raster and transition checks still apply. */
 +    int (*ws_zero_mode_scene_active)(void);
++    /* Optional: satisfy an offline menu pause request through player-one input.
++     * Clear the request (-1) when satisfied or outside pausable gameplay. */
++    uint16_t (*menu_pause_pad)(int *request, uint16_t pad);
++
      unsigned logical_players;       /* 0 = native two ports; host input/UI capacity */
      void (*load_settings)(const char *settings_path);
      /* Game-owned additive features may compose with the common video provider. */
-@@ -306,6 +309,13 @@ typedef struct GameSpec {
+@@ -306,6 +313,13 @@ typedef struct GameSpec {
       * launch is then refused. NULL = nothing to adopt. */
      int       (*netplay_config_adopt)(const char *line);
  
@@ -792,7 +796,7 @@ index ba1174a..a3324ed 100644
  #include "native_register_budget.h"
  static inline int genesis_native_register_span_ready(unsigned cycles,unsigned count)
 diff --git a/runner/main.c b/runner/main.c
-index 66fe8df..9825524 100644
+index 66fe8df..d6a6b03 100644
 --- a/runner/main.c
 +++ b/runner/main.c
 @@ -11,6 +11,7 @@
@@ -803,7 +807,7 @@ index 66fe8df..9825524 100644
  #include <stdlib.h>
  #include <stdbool.h>
  #include <string.h>
-@@ -200,6 +201,35 @@ const char *exe_relative(const char *filename)
+@@ -200,6 +201,38 @@ const char *exe_relative(const char *filename)
      return buf;
  }
  
@@ -820,7 +824,7 @@ index 66fe8df..9825524 100644
 +    for (const char *p = spec; p && *p; ) {
 +        char name[16] = ""; unsigned f = 0;
 +        if (sscanf(p, "%u:%15[a-z0-9]", &f, name) == 2 && f == frame) {
-+            SDL_Keycode k = !strcmp(name, "esc") ? SDLK_ESCAPE : !strcmp(name, "return") ? SDLK_RETURN :
++            SDL_Keycode k = (!strcmp(name, "esc") || !strcmp(name,"escdown") || !strcmp(name,"escrepeat") || !strcmp(name,"escup")) ? SDLK_ESCAPE : !strcmp(name, "return") ? SDLK_RETURN :
 +                            !strcmp(name, "up") ? SDLK_UP : !strcmp(name, "down") ? SDLK_DOWN :
 +                            !strcmp(name, "left") ? SDLK_LEFT : !strcmp(name, "right") ? SDLK_RIGHT :
 +                            !strcmp(name, "f11") ? SDLK_F11 : !strcmp(name, "tab") ? SDLK_TAB : SDLK_UNKNOWN;
@@ -828,8 +832,11 @@ index 66fe8df..9825524 100644
 +                SDL_Event e; memset(&e, 0, sizeof e);
 +                e.type = SDL_KEYDOWN; e.key.state = SDL_PRESSED;
 +                e.key.keysym.sym = k; e.key.keysym.scancode = SDL_GetScancodeFromKey(k);
-+                SDL_PushEvent(&e);
-+                e.type = SDL_KEYUP; e.key.state = SDL_RELEASED; SDL_PushEvent(&e);
++                e.key.repeat = !strcmp(name, "escrepeat");
++                if (strcmp(name, "escup")) SDL_PushEvent(&e);
++                if (strcmp(name, "escdown") && !e.key.repeat) {
++                    e.type = SDL_KEYUP; e.key.state = SDL_RELEASED; SDL_PushEvent(&e);
++                }
 +            }
 +        }
 +        p = strchr(p, ','); if (p) ++p;
@@ -839,7 +846,7 @@ index 66fe8df..9825524 100644
  #ifdef __ANDROID__
  /* The app files dir also holds savestates and RAM dumps with ROM-ish
   * extensions (native_save_N.bin, ramdump_native.bin) â€” a bare extension
-@@ -259,6 +289,7 @@ static int run_picker_cmd(const char *cmd, char *out, size_t max_len)
+@@ -259,6 +292,7 @@ static int run_picker_cmd(const char *cmd, char *out, size_t max_len)
   * in by defining RECOMP_LAUNCHER. */
  #include "recomp_launcher.h"
  #include "recomp_runtime_ui.h"
@@ -847,7 +854,7 @@ index 66fe8df..9825524 100644
  #endif
  #if GENESIS_HAS_RECOMP_NET
  #include "genesis_netplay.h"
-@@ -345,6 +376,7 @@ static int s_ws_bar_black  = 1;   /* pillarbox bars: black (default); GENESIS_WS
+@@ -345,6 +379,7 @@ static int s_ws_bar_black  = 1;   /* pillarbox bars: black (default); GENESIS_WS
  static int s_frame_texture_filtered = 0; /* actual SDL texture scale mode */
  static unsigned s_hd_scale=1;
  static int s_hd_requested;
@@ -855,12 +862,21 @@ index 66fe8df..9825524 100644
  #if RECOMP_LAUNCHER
  typedef struct RuntimeUiContext {
      SDL_Window *window;
-@@ -359,6 +391,21 @@ int runner_save_state_file(const char *path);
+@@ -359,6 +394,30 @@ int runner_save_state_file(const char *path);
  int runner_load_state_file(const char *path);
  static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
  static const RecompRuntimeUiItem s_presentation_item={"video.presentation_rate","Mods","High refresh rate","Smooth camera and actors between original ticks; one tick of visual latency. Game and audio speed stay unchanged.",RECOMP_RUNTIME_UI_CHOICE,0,3,1,s_presentation_rates,4};
 +static const char *const s_fill_labels[]={"Off (bars)","Stretch","Zoom"};
 +static int restart_requested;
++static int menu_pause_request = -1;
++static void request_menu_pause(int paused)
++{
++#if GENESIS_HAS_RECOMP_NET
++    if (genesis_netplay_active()) return;
++#endif
++    if (g_game_spec.menu_pause_pad) menu_pause_request = paused;
++}
++
 +static char app_icon_path[640];
 +static const RecompRuntimeUiItem restart_item = {
 +    "system.restart_game", "System", "Restart game",
@@ -877,7 +893,7 @@ index 66fe8df..9825524 100644
  static const RecompRuntimeUiItem s_audio_filter_item={"audio.bypass_filter","Audio","Unfiltered audio","Bypass native hardware low-pass filters. A separate enhanced FM path retains its own sound.",RECOMP_RUNTIME_UI_BOOL,0,1,1};
  static const char *const s_mod_aspects[]={"Adaptive","16:9","21:9","32:9 (experimental)"};
  static const int s_hd_scales[]={1,2,4,8,16,32,64};
-@@ -386,6 +433,8 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
+@@ -386,6 +445,8 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
      else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
      else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
      else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
@@ -886,7 +902,7 @@ index 66fe8df..9825524 100644
      else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
      else if (!strcmp(i->key,"video.internal_resolution")) {
          *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
-@@ -398,7 +447,13 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -398,7 +459,13 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
          if(v<0||v>6)return 0;
          g_app_config.internal_scale=s_hd_scales[v];return 1;
      }
@@ -900,7 +916,7 @@ index 66fe8df..9825524 100644
      if(!strcmp(i->key,"audio.bypass_filter")) {
          g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
      }
-@@ -429,6 +484,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
+@@ -429,6 +496,8 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
          if (genesis_netplay_active()) return 0;
  #endif
          c->view_mode = v; s_ws_user_on = v != RECOMP_RUNTIME_UI_VIEW_NATIVE;
@@ -909,10 +925,11 @@ index 66fe8df..9825524 100644
          if (game_video_has_viewport(g_game_spec.video))
              g_game_spec.video->configure(v == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE ? "fit" : "off");
          if (v == RECOMP_RUNTIME_UI_VIEW_FIXED_16_9) s_ws_user_cells = 8;
-@@ -448,6 +505,19 @@ static void runtime_ui_save(void *p) {
+@@ -448,7 +517,24 @@ static void runtime_ui_save(void *p) {
  }
  static int runtime_ui_action(void *p, const RecompRuntimeUiItem *i) {
      RuntimeUiContext *c = (RuntimeUiContext *)p;
+-    if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_RESUME)) { recomp_runtime_ui_close(c->ui); return 1; }
 +    if (!strcmp(i->key, restart_item.key)) {
 +#if GENESIS_HAS_RECOMP_NET
 +        if (genesis_netplay_active()) {
@@ -926,10 +943,15 @@ index 66fe8df..9825524 100644
 +        recomp_runtime_ui_close(c->ui);
 +        return 1;
 +    }
-     if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_RESUME)) { recomp_runtime_ui_close(c->ui); return 1; }
++    if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_RESUME)) {
++        request_menu_pause(0);
++        recomp_runtime_ui_close(c->ui);
++        return 1;
++    }
      if (g_game_spec.state_size && (!strcmp(i->key,"states.save") || !strcmp(i->key,"states.load"))) {
          char path[32]; snprintf(path,sizeof path,"native_save_%d.bin",s_quickstate_slot);
-@@ -512,12 +582,39 @@ int runner_ws_set_user(int on)
+         int ok=!strcmp(i->key,"states.save")?runner_save_state_file(path):runner_load_state_file(path);
+@@ -512,12 +598,39 @@ int runner_ws_set_user(int on)
      return s_ws_user_on;
  }
  
@@ -969,7 +991,7 @@ index 66fe8df..9825524 100644
  /* Width (px) of the fixed widescreen output canvas the VDP emits every frame. */
  static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
  /* Height (px) that makes that canvas width a true 16:9 frame. The canvas is
-@@ -525,6 +622,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
+@@ -525,6 +638,10 @@ static int ws_canvas_w(void) { return 320 + 2 * s_ws_user_cells * 8; }
   * 224-line image into this height to fill the 16:9 window edge-to-edge â€”
   * gameplay full-bleed, menus pillarboxed inside it (see gvdp pillarbox). */
  static int ws_canvas_h(void) { return ws_canvas_w() * WS_ASPECT_H / WS_ASPECT_W; }
@@ -980,7 +1002,7 @@ index 66fe8df..9825524 100644
  
  /* Expanded palette: 192 entries (64 CRAM Ã— 3 brightness levels).
   * colour_updated_cb converts each entry from Genesis format to ARGB8888. */
-@@ -589,6 +690,44 @@ static int display_logical_width(void)
+@@ -589,6 +706,44 @@ static int display_logical_width(void)
      return s_screen_width == 256 ? 320 : s_screen_width;
  }
  
@@ -1025,7 +1047,7 @@ index 66fe8df..9825524 100644
  static void update_render_logical_size(SDL_Renderer *renderer)
  {
      static SDL_Renderer *s_last_renderer = NULL;
-@@ -603,7 +742,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -603,7 +758,14 @@ static void update_render_logical_size(SDL_Renderer *renderer)
       * so the content fills the 16:9 window with no SDL letterbox. The authentic
       * 224-line frame scales into the 16:9 height; gameplay is full-bleed and
       * non-gameplay screens carry their pillarbox bars within the canvas. */
@@ -1041,7 +1063,7 @@ index 66fe8df..9825524 100644
          w = ws_canvas_w();
          /* Integer scale keeps the 224 lines unstretched (square pixels). */
          h = g_app_config.integer_scale ? display_logical_height() : ws_canvas_h();
-@@ -614,8 +760,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
+@@ -614,8 +776,13 @@ static void update_render_logical_size(SDL_Renderer *renderer)
  
      /* The custom renderer sizes its canvas from the window, so it keeps the
       * fractional fill. */
@@ -1057,7 +1079,7 @@ index 66fe8df..9825524 100644
          /* SDL never scales below 1x, so a window smaller than the frame
           * would crop it; integer mode keeps the window at least 1x. */
          SDL_Window *window = SDL_RenderGetWindow(renderer);
-@@ -880,23 +1031,60 @@ static void widescreen_update_for_frame(void)
+@@ -880,23 +1047,60 @@ static void widescreen_update_for_frame(void)
          /* Eligible-mode gate: EXACT game-mode match (NO masking). Prefer the
           * [widescreen] eligible_modes list, else the gameplay level_modes. */
          int eligible = 1;
@@ -1120,7 +1142,7 @@ index 66fe8df..9825524 100644
          /* Never widen 2-player split-screen. */
          if (eligible && g_game_layout.ws_two_player_addr &&
              glue_peek16(g_game_layout.ws_two_player_addr) != 0)
-@@ -906,6 +1094,7 @@ static void widescreen_update_for_frame(void)
+@@ -906,6 +1110,7 @@ static void widescreen_update_for_frame(void)
      }
  
      gvdp_set_ws_extra(extra_px);
@@ -1128,7 +1150,18 @@ index 66fe8df..9825524 100644
      gvdp_set_bgdiag(s_ws_bgdiag_on);
  
      /* Arm the fixed 16:9 output canvas: while widescreen is on for a capable
-@@ -1242,6 +1431,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
+@@ -1138,6 +1343,10 @@ static void collect_sim_input(GenesisSimInput *in)
+ #endif
+         in->pad[port] = pad_mask;
+     }
++#if RECOMP_LAUNCHER
++    if (menu_pause_request >= 0)
++        in->pad[0] = g_game_spec.menu_pause_pad(&menu_pause_request, in->pad[0]);
++#endif
+     for (int p = 2; p < GENESIS_SIM_MAX_PLAYERS; p++)
+         if (!input_gameplay_blocked())
+             in->pad[p] = (uint16_t)(input_current_mask(p) | input_script_player_mask(p));
+@@ -1242,6 +1451,44 @@ static uint32_t rom_crc32(const uint8_t *data, size_t len)
      return ~genesis_state_crc32_update(UINT32_MAX, data, len);
  }
  
@@ -1173,7 +1206,7 @@ index 66fe8df..9825524 100644
  /* Reads the ROM file at path.  Allocates and returns a cc_u16l[] buffer
   * (host-native 16-bit, values byte-swapped from the big-endian ROM file).
   * *out_words receives the number of 16-bit words; *raw_bytes receives the
-@@ -1507,6 +1734,84 @@ static uint64_t sram_content_hash(void)
+@@ -1507,6 +1754,84 @@ static uint64_t sram_content_hash(void)
  /* FNV-1a-64 over the active region of s_framebuf (the verified raw VDP output,
   * never the present-time color copy). Shared by the fixed-frame [FBHASH] path
   * and the state-anchored [MODEHASH] path. */
@@ -1258,7 +1291,7 @@ index 66fe8df..9825524 100644
  static uint64_t framebuf_active_hash(void)
  {
      uint64_t h = 0xCBF29CE484222325ULL;
-@@ -1924,9 +2229,28 @@ static void rdb_park_drain(void)
+@@ -1924,9 +2249,28 @@ static void rdb_park_drain(void)
  /* ---- host hooks of one live tick (sim_step.h) ---------------------------- */
  
  /* Pre-raster, debugger extra frames: the widescreen margin only. */
@@ -1288,7 +1321,7 @@ index 66fe8df..9825524 100644
      widescreen_update_for_frame();   /* set VDP margin + game RAM word */
  }
  
-@@ -1937,13 +2261,12 @@ static void live_pre_raster(void *ctx)
+@@ -1937,13 +2281,12 @@ static void live_pre_raster(void *ctx)
      { extern unsigned long g_snd_vint;       /* [CHIP-TRACE] cross-backend sync stamp */
        g_snd_vint = g_game_layout.vint_runcount_addr
            ? (unsigned long)glue_peek32(g_game_layout.vint_runcount_addr) : 0ul; }
@@ -1303,7 +1336,7 @@ index 66fe8df..9825524 100644
  const GenesisSimHooks *genesis_main_resim_hooks(void) {
      if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
      return &s_resim_hooks;
-@@ -2230,10 +2553,17 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
+@@ -2230,10 +2573,17 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
  
          RecompLauncherCGameInfo gi;
          memset(&gi, 0, sizeof gi);
@@ -1321,7 +1354,18 @@ index 66fe8df..9825524 100644
  #ifdef RECOMP_LAUNCHER_HAS_ROM_REVISIONS
          /* The same game-owned allowlist drives the picker and CLI gate.
           * Digests and labels are borrowed only while the launcher runs. */
-@@ -2524,6 +2854,17 @@ int main(int argc, char *argv[])
+@@ -2520,10 +2870,28 @@ static void replay_view(GenesisReplayView *v,int apply)
+     }
+ }
+ 
++static void game_window_title(char *title, size_t size)
++{
++    const char *name = g_game_spec.display_name;
++    snprintf(title, size, "%s \xC2\xB7 v%s", name && *name ? name : "Sega Genesis",
++             genesis_release_version());
++}
++
+ int main(int argc, char *argv[])
  {
      cmd_server_owner_review_init(getenv("GENESIS_OWNER_REVIEW"));
      init_exe_dir(argv[0]);
@@ -1339,7 +1383,7 @@ index 66fe8df..9825524 100644
      const char *user_dir=getenv("GENESIS_USER_DIR");
      if(user_dir && *user_dir) {
          if(!path_is_absolute(user_dir) || strlen(user_dir)>sizeof s_data_dir-2) {
-@@ -2601,8 +2942,12 @@ int main(int argc, char *argv[])
+@@ -2601,8 +2969,12 @@ int main(int argc, char *argv[])
       * --capture-out DIR --capture-size WxH [--capture-from N --capture-to M
       * --capture-every K] [--capture-wav FILE] [--exit-at-frame N]
       * [--load-state FILE]. Hidden window, no audio device, unpaced. */
@@ -1352,7 +1396,7 @@ index 66fe8df..9825524 100644
      uint32_t capture_from = 0, capture_to = 0xFFFFFFFFu, capture_every = 1;
      uint32_t capture_written = 0, capture_exit_at = 0;
      int capture_mode = 0, capture_wav_started = 0, capture_failed = 0;
-@@ -2646,8 +2991,27 @@ int main(int argc, char *argv[])
+@@ -2646,8 +3018,27 @@ int main(int argc, char *argv[])
      }
  
      for (int i = 1; i < argc; i++) {
@@ -1381,7 +1425,7 @@ index 66fe8df..9825524 100644
          } else if (strcmp(argv[i], "--capture-size") == 0 && i + 1 < argc) {
              if (sscanf(argv[++i], "%dx%d", &capture_w, &capture_h) != 2 ||
                  capture_w < 64 || capture_h < 64 || capture_w > 16384 || capture_h > 16384) {
-@@ -2830,12 +3194,27 @@ int main(int argc, char *argv[])
+@@ -2830,12 +3221,27 @@ int main(int argc, char *argv[])
          snprintf(rc, sizeof rc, "rom-%s.cfg",
                   g_game_spec.short_name ? g_game_spec.short_name : "game");
          snprintf(rom_cfg_path, sizeof rom_cfg_path, "%s", exe_relative(rc));
@@ -1409,7 +1453,17 @@ index 66fe8df..9825524 100644
      if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
  #if GENESIS_HAS_RECOMP_NET && RECOMP_LAUNCHER
      {
-@@ -3087,6 +3466,25 @@ int main(int argc, char *argv[])
+@@ -2905,8 +3311,7 @@ int main(int argc, char *argv[])
+                 char initial_rom[600] = "";
+                 rom_cfg_read(rom_cfg_path, initial_rom, sizeof initial_rom);
+                 char ltitle[200];
+-                snprintf(ltitle, sizeof ltitle, "%s",
+-                         g_game_spec.display_name ? g_game_spec.display_name : "Genesis");
++                game_window_title(ltitle, sizeof ltitle);
+                 static char picked[600] = "";
+                 int lr = 2;   /* default UNAVAILABLE -> native picker below */
+ 
+@@ -3087,6 +3492,25 @@ int main(int argc, char *argv[])
              return 1;
          }
      }
@@ -1435,7 +1489,24 @@ index 66fe8df..9825524 100644
  
      if(replay_path) {
  #if RECOMP_LAUNCHER
-@@ -3178,6 +3576,7 @@ int main(int argc, char *argv[])
+@@ -3133,11 +3557,12 @@ int main(int argc, char *argv[])
+         return 1;
+     }
+     gamepad_init_players(g_game_spec.logical_players);
++#if RECOMP_LAUNCHER
++    menu_pause_request = -1;
++#endif
+ 
+-    /* Every Genesis game uses a clean title. Backend/build/debug-port identity
+-     * belongs in diagnostics and About, never in the window caption. */
+-    const char *window_title = g_game_spec.display_name && *g_game_spec.display_name
+-                                   ? g_game_spec.display_name : "Sega Genesis";
++    char window_title[200];
++    game_window_title(window_title, sizeof window_title);
+ 
+     /* Resolve the widescreen request (env: GENESIS_WIDESCREEN / _COLUMNS /
+      * _BARS) BEFORE sizing the window â€” ws_armed()/ws_canvas_w() below depend
+@@ -3178,6 +3603,7 @@ int main(int argc, char *argv[])
      }
      /* Scripted launcher tests must stay hidden after the handoff to gameplay. */
      int test_hidden = getenv("LNG_SCRIPT") && getenv("LNG_TEST_HIDDEN");
@@ -1443,7 +1514,7 @@ index 66fe8df..9825524 100644
      if (capture_mode) { win_w = capture_w; win_h = capture_h; }
      Uint32 win_flags = ((benchmark_frames || test_hidden || capture_mode) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN)
                       | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-@@ -3196,6 +3595,11 @@ int main(int argc, char *argv[])
+@@ -3196,6 +3622,11 @@ int main(int argc, char *argv[])
          fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
          return 1;
      }
@@ -1455,7 +1526,7 @@ index 66fe8df..9825524 100644
      cancel_load_hold();
      s_load_hold_focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
      fprintf(stderr, "[VIDEO] window %dx%d (%s)\n", win_w, win_h,
-@@ -3230,9 +3634,19 @@ int main(int argc, char *argv[])
+@@ -3230,9 +3661,19 @@ int main(int argc, char *argv[])
          fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
          return 1;
      }
@@ -1476,7 +1547,7 @@ index 66fe8df..9825524 100644
          (void)SDL_RenderSetVSync(renderer, 0);
      {
          SDL_RendererInfo ri;
-@@ -3288,7 +3702,8 @@ int main(int argc, char *argv[])
+@@ -3288,7 +3729,8 @@ int main(int argc, char *argv[])
      {
          RecompRuntimeUiStandardConfig cfg = {0};
          s_runtime_ui.window = window; s_runtime_ui.renderer = renderer; s_runtime_ui.texture = texture;
@@ -1486,7 +1557,7 @@ index 66fe8df..9825524 100644
          if (game_video_viewport_enabled(g_game_spec.video)) s_runtime_ui.view_mode = RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
          cfg.menu.title = g_game_spec.display_name; cfg.menu.subtitle = "Genesis runtime settings"; cfg.menu.theme = "genesis";
          cfg.menu.callbacks.context = &s_runtime_ui; cfg.menu.callbacks.get_value = runtime_ui_get;
-@@ -3304,12 +3719,16 @@ int main(int argc, char *argv[])
+@@ -3304,12 +3746,16 @@ int main(int argc, char *argv[])
              cfg.features &= ~RECOMP_RUNTIME_UI_STANDARD_VIEW_MODE;
          }
          {
@@ -1504,7 +1575,7 @@ index 66fe8df..9825524 100644
              items[count++]=s_audio_filter_item;
              memcpy(items+count,s_hd_items,sizeof s_hd_items);++count;
              if (!g_game_spec.state_unavailable_reason || !g_game_spec.state_unavailable_reason()) {
-@@ -3680,6 +4099,9 @@ session_begin:;
+@@ -3680,6 +4126,9 @@ session_begin:;
          (benchmark_frames || runtime_measure_frames) ? benchmark_process_cpu_cycles() : 0;
  
      while (running) {
@@ -1514,7 +1585,7 @@ index 66fe8df..9825524 100644
          if (max_frames && frame_num >= max_frames) break;
  #if GENESIS_HAS_RECOMP_NET
          if (s_offline_after_netplay && frame_num >= s_netplay_match_frames) break;
-@@ -3729,6 +4151,7 @@ session_begin:;
+@@ -3729,6 +4178,7 @@ session_begin:;
  
          int overlay_request = 0;
          SDL_Event ev;
@@ -1522,7 +1593,30 @@ index 66fe8df..9825524 100644
          while (window_poll_event(&ev)) {
              if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
                  genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
-@@ -3993,7 +4416,7 @@ session_begin:;
+@@ -3739,8 +4189,20 @@ session_begin:;
+             if (recomp_runtime_ui_is_open(s_runtime_ui.ui))
+                 (void)gamepad_consume_quickload();
+             if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
+-                cancel_load_hold();
+-                recomp_runtime_ui_open(s_runtime_ui.ui); continue;
++                if (!ev.key.repeat) {
++                    cancel_load_hold();
++                    request_menu_pause(1);
++                    recomp_runtime_ui_open(s_runtime_ui.ui);
++                }
++                continue;
++            }
++            if (recomp_runtime_ui_is_open(s_runtime_ui.ui) && ev.type == SDL_CONTROLLERBUTTONDOWN &&
++                (g_input_map.p[0].device & INPUT_DEV_GAMEPAD) &&
++                g_input_map.p[0].pad[GB_START].kind == GP_BIND_BUTTON &&
++                ev.cbutton.button == g_input_map.p[0].pad[GB_START].code) {
++                request_menu_pause(0);
++                recomp_runtime_ui_close(s_runtime_ui.ui);
++                continue;
+             }
+             if (recomp_runtime_ui_is_open(s_runtime_ui.ui) && (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP)) {
+                 int k = runtime_ui_key(ev.key.keysym.sym); if (k >= 0) recomp_runtime_ui_handle_input(s_runtime_ui.ui, k, ev.type == SDL_KEYDOWN, ev.key.repeat);
+@@ -3993,7 +4455,7 @@ session_begin:;
                (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
                (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
            GenesisSimHooks sim_hooks = { live_pre_raster, genesis_indexed_sink_adapter, &s_direct_pixels,
@@ -1531,7 +1625,7 @@ index 66fe8df..9825524 100644
            int probing = rb_probe_armed()
  #if GENESIS_HAS_RECOMP_NET
                          && !genesis_netplay_active()
-@@ -4155,8 +4578,8 @@ session_begin:;
+@@ -4155,8 +4617,8 @@ session_begin:;
                    GenesisSimAudio sim_audio = {
                        (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
                        (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
@@ -1542,7 +1636,7 @@ index 66fe8df..9825524 100644
                    if (!genesis_sim_step(&sim_in, &sim_audio, &sim_hooks)) { running = 0; break; } }
                  if (s_debug_enabled) cmd_server_record_frame(frame_num);
              }
-@@ -4261,6 +4684,7 @@ session_begin:;
+@@ -4261,6 +4723,7 @@ session_begin:;
           * drift-fragile â€” any timing change slides content past the sample
           * points (see GENESIS_ACCURACY_BURNDOWN.md item 8). Prefer
           * --hash-on-mode for a pacing-invariant regression guard. */
@@ -1550,7 +1644,7 @@ index 66fe8df..9825524 100644
          if (hash_frames > 0 && (frame_num % hash_frames) == 0) {
              fprintf(stderr, "[FBHASH] frame=%u w=%d h=%d hash=0x%016llX\n",
                      frame_num, s_screen_width, s_screen_height,
-@@ -4303,17 +4727,6 @@ session_begin:;
+@@ -4303,17 +4766,6 @@ session_begin:;
           * s_framebuf (the verified/hashed raw VDP output) is never modified. */
          if (!benchmark_frames) {
          const uint32_t *present_src = s_framebuf;
@@ -1568,7 +1662,7 @@ index 66fe8df..9825524 100644
          int ui_open = 0;
  #if RECOMP_LAUNCHER
          ui_open = recomp_runtime_ui_is_open(s_runtime_ui.ui);
-@@ -4423,7 +4836,7 @@ session_begin:;
+@@ -4423,7 +4875,7 @@ session_begin:;
              }
              peer_view_was_active = peer_view_is_active;
          }
@@ -1577,7 +1671,7 @@ index 66fe8df..9825524 100644
  #if GENESIS_HAS_RECOMP_NET
          /* Process the peer INPUT and emit our CONFIRM before the blocking
           * present, so confirmation delivery overlaps vsync as well. */
-@@ -4454,6 +4867,14 @@ session_begin:;
+@@ -4454,6 +4906,14 @@ session_begin:;
          Uint64 guest_deadline=SDL_GetPerformanceCounter();
          if(turbo || runtime_uncapped)frame_pacer_reset(&frame_pacer);
          else guest_deadline=frame_pacer_deadline(&frame_pacer,guest_deadline);
@@ -1592,7 +1686,7 @@ index 66fe8df..9825524 100644
          if(high_refresh) {
              size_t need=(size_t)s_frame_stride*MAX_SCREEN_HEIGHT;
              if(need>interpolation_capacity) {
-@@ -4478,7 +4899,7 @@ session_begin:;
+@@ -4478,7 +4938,7 @@ session_begin:;
                  }
                  SDL_Rect active={0,0,s_screen_width,s_screen_height};
                  SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
@@ -1601,7 +1695,7 @@ index 66fe8df..9825524 100644
                  now=SDL_GetPerformanceCounter();
                  if(now<at)genesis_host_wait_until(at,perf_frequency);
                  draw_load_hold(renderer);
-@@ -4499,10 +4920,18 @@ session_begin:;
+@@ -4499,10 +4959,18 @@ session_begin:;
          } else {
              presentation_clock_reset(&presentation_clock);
              Uint64 now=SDL_GetPerformanceCounter();
@@ -1622,7 +1716,7 @@ index 66fe8df..9825524 100644
              uint32_t idx = frame_num - 1;   /* 0-based game frame just rendered */
              if (idx >= capture_from && idx <= capture_to &&
                  ((idx - capture_from) % capture_every) == 0) {
-@@ -4530,6 +4959,8 @@ session_begin:;
+@@ -4530,6 +4998,8 @@ session_begin:;
              }
          }
          SDL_RenderPresent(renderer);++presentation_count;
@@ -1631,7 +1725,7 @@ index 66fe8df..9825524 100644
          }
          FRAME_PHASE(8);
  #if GENESIS_HAS_RECOMP_NET
-@@ -4572,6 +5003,8 @@ session_begin:;
+@@ -4572,6 +5042,8 @@ session_begin:;
          frame_num,(unsigned long long)presentation_count,(unsigned long long)interpolation_count,(unsigned long long)perf_frequency);
      free(interpolation_image);
      runner_sram_complete(1); /* settle last-frame ACK before final state/report */
@@ -1640,7 +1734,7 @@ index 66fe8df..9825524 100644
      if (capture_mode) {
          extern int audio_wav_active(void); extern void audio_wav_stop(void);
          if (audio_wav_active()) audio_wav_stop();
-@@ -4797,6 +5230,31 @@ session_begin:;
+@@ -4797,6 +5269,31 @@ session_begin:;
      genesis_replay_shutdown();
      SDL_Quit();
      free(rom_buf);
@@ -3983,3 +4077,29 @@ index 3ab1768..04377f9 100644
  } GenesisSimHooks;
  
  /* Run one tick. Returns 1 when the tick completed, 0 when post_drain asked
+diff --git a/runner/runtime_evidence.c b/runner/runtime_evidence.c
+index e9e5ac1..04648ea 100644
+--- a/runner/runtime_evidence.c
++++ b/runner/runtime_evidence.c
+@@ -47,6 +47,8 @@
+ #define GENESIS_GAME_VERSION "dev"
+ #endif
+ #endif
++const char *genesis_release_version(void) { return GENESIS_GAME_VERSION; }
++
+ #ifdef NDEBUG
+ #define GENESIS_BUILD_CONFIG "release"
+ #else
+diff --git a/runner/runtime_evidence.h b/runner/runtime_evidence.h
+index adee061..1b84519 100644
+--- a/runner/runtime_evidence.h
++++ b/runner/runtime_evidence.h
+@@ -93,6 +93,8 @@ void runtime_evidence_flush(void);
+  * identity (also the netplay build fingerprint). Never 0. */
+ uint32_t genesis_build_exe_fingerprint(void);
+ 
++const char *genesis_release_version(void);
++
+ /* Human-readable build description: game version + git, engine git, compile
+  * time and configuration (from the generated genesis_build_info.h). */
+ const char *genesis_build_info_string(void);

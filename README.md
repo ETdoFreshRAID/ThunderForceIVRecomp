@@ -21,13 +21,13 @@ The repository and packages contain no ROM, extracted game assets, or game data.
 The executable contains instructions translated from the cartridge and needs
 the original dump at run time.
 
-## 0.1.23 packages
+## 0.1.24 packages
 
 | Platform | ZIP | First launch |
 | --- | --- | --- |
-| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.23-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
-| Windows x64 | `ThunderForceIVRecomp-v0.1.23-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
-| Linux x64 | `ThunderForceIVRecomp-v0.1.23-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
+| macOS 13+ on Apple silicon | `ThunderForceIVRecomp-v0.1.24-macos-arm64.zip` | Extract and open `ThunderForceIVRecomp.app`. |
+| Windows x64 | `ThunderForceIVRecomp-v0.1.24-win64.zip` | Extract and run `ThunderForceIVRecomp.exe`. Keep `SDL2.dll` and `assets/` beside it. |
+| Linux x64 | `ThunderForceIVRecomp-v0.1.24-linux-x64.zip` | Extract and run `./ThunderForceIVRecomp`. Keep `assets/` beside it. Install SDL2 and OpenGL. The current build requires glibc 2.39 or later. |
 
 The Mac app is ad-hoc signed and has no Apple notarization. Verify the
 ZIP's SHA-256 against the release checksum before opening it. If macOS
