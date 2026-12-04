@@ -96,6 +96,43 @@ static int is_game_over_center_sprite(uint16_t attr, uint8_t size, int x)
     return x == -64 && size == 13 && (attr & 0x7FFF) == 0x0458;
 }
 
+/* $43F6/$441E select a 16-byte column of metatiles at $FF4000.
+ * $447A expands each index to a 4x4 block of name-table entries at
+ * $FF0000. The source cursor ends at the right of the 16-strip cache
+ * in either direction ($4400/$4428). */
+static int first_map_strip;
+static int first_cache_column;
+static int map_top_row;
+
+static uint16_t map_cell(int strip, int row, int within)
+{
+    unsigned block = glue_peek8(0xff4000u + strip * 16 + row / 4);
+    return glue_peek16(0xff0000u + block * 32 + (row % 4 * 4 + within) * 2);
+}
+
+static int stream_tile(const GVDP *v, int physical_row, int column, uint16_t *entry)
+{
+    unsigned within = (unsigned)column & 3;
+    int strip = first_map_strip + (column - (int)within) / 4;
+    if (strip < 0 || strip >= 256) return 0;
+    /* $44DA and $453E choose a 32-cell vertical window into the 64-cell
+     * metatile map. Check the adjoining cached strip before extending it. */
+    int row = (map_top_row + ((physical_row-map_top_row)&31)) & 63;
+    int neighbor = column < 0 ? 0 : 15;
+    int edge = first_map_strip + neighbor;
+    if (edge < 0 || edge >= 256) return 0;
+    unsigned priority = 0;
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned cell = (first_cache_column + neighbor*4 + k) & 63;
+        unsigned addr = 0xc000u + (physical_row*64 + cell)*2;
+        unsigned actual = (v->vram[addr]<<8) | v->vram[addr+1];
+        if ((actual & 0x3fff) != (map_cell(edge,row,k) & 0x3fff)) return 0;
+        if (k == within) priority = actual & 0xc000;
+    }
+    *entry = (map_cell(strip,row,within) & 0x3fff) | priority;
+    return 1;
+}
+
 /* Presentation and CPU timing are independent settings. */
 static int run_as_original;
 void tf4_set_original_timing(int enabled) { run_as_original = enabled != 0; }
@@ -130,6 +167,14 @@ static void prepare_widescreen_frame(uint64_t frame)
             plane_a_origin = (int)((column_bytes * 4 + (reverse ? 0 : 32)) & 511u);
     }
     gvdp_set_ws_plane_a_origin(plane_a_origin);
+    unsigned cursor = glue_peek16(0xfff242);
+    int mapped = plane_a_origin >= 0 && cursor < 4096 && !(cursor & 15);
+    if (mapped) {
+        first_map_strip = (int)(cursor / 16) - 15;
+        first_cache_column = plane_a_origin / 8;
+        map_top_row = (glue_peek16(0xfff140) & 0x1e0) / 8;
+    }
+    gvdp_set_ws_stream_tile(mapped ? stream_tile : NULL);
     gvdp_set_ws_center_sprite_filter(extra && game_over_backdrop_active()
                                     ? is_game_over_center_sprite : NULL);
     if (s_flyer_x) {

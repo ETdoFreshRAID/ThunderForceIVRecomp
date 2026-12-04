@@ -1,4 +1,4 @@
-Thunder Force IV Recomp 0.1.18
+Thunder Force IV Recomp 0.1.20
 ============================
 An unofficial, noncommercial native recompilation of the US Sega Genesis
 release of Lightening Force: Quest for the Darkstar. The project is
@@ -28,9 +28,11 @@ Windows: Extract and run ThunderForceIVRecomp.exe with SDL2.dll and
 assets/ beside it. The x64 build needs the Universal C Runtime.
 
 Linux: Run ./ThunderForceIVRecomp with assets/ beside it. The x64 build
-needs glibc 2.43 or newer, a compatible libstdc++, SDL2 and OpenGL.
+needs glibc 2.39 or newer, a compatible libstdc++, SDL2 and OpenGL.
 
 Source: https://github.com/ETdoFreshRAID/ThunderForceIVRecomp
 Original companion code and engine use PolyForm Noncommercial 1.0.0.
 See LICENSE, NOTICE and the third-party notices for applicable terms.
 These licenses grant no rights to the underlying cartridge content.
+
+Open Esc, then System, then Restart game. Confirm with a second press to return to power-on with the current ROM and timing settings. Controller vibration is disabled.

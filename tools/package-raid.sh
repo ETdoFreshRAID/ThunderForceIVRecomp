@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 PLATFORM=${1:?usage: package-raid.sh win|linux BUILD_OUTPUT_DIR OUTDIR [version]}
 DIR=${2:?build output dir (holds the executable and assets/)}
 OUT=${3:?output dir}
-VERSION=${4:-0.1.18}
+VERSION=${4:-0.1.20}
 case "$PLATFORM" in
   win)   EXE="$DIR/ThunderForceIVRecomp.exe"; SUFFIX=win64; EXTRA="$DIR/SDL2.dll" ;;
   linux) EXE="$DIR/ThunderForceIVRecomp";     SUFFIX=linux-x64; EXTRA= ;;
@@ -30,11 +30,23 @@ cp recomp-ui/src/third_party/imgui/LICENSE.txt "$NOTES/dear-imgui-LICENSE.txt"
 cp recomp-ui/assets/common/fonts/NOTICE.md "$NOTES/launcher-fonts-NOTICE.md"
 cp recomp-ui/assets/common/img/NOTICE.md "$NOTES/launcher-images-NOTICE.md"
 cp segagenesisrecomp/runner/external/SDL2/SDL2-2.28.5/COPYING.txt "$NOTES/SDL2-LICENSE.txt"
+set -- --asset-dir "$DIR/assets"
+if [ "$PLATFORM" = linux ]; then
+    share="$NOTES/share"
+    mkdir -p "$share/applications"
+    cp assets/icon/ThunderForceIVRecomp.desktop "$share/applications/"
+    for size in 16 24 32 48 64 128 256 512; do
+        dest="$share/icons/hicolor/${size}x${size}/apps"
+        mkdir -p "$dest"
+        cp "assets/icon/icon-$size.png" "$dest/ThunderForceIVRecomp.png"
+    done
+    set -- "$@" "$share"
+fi
 mkdir -p "$OUT"
 python3 -I segagenesisrecomp/tools/package_release.py \
   --exe "$EXE" \
   --extra $EXTRA "$NOTES"/*.txt "$NOTES"/*.md \
-  --asset-dir "$DIR/assets" \
+  "$@" \
   --license segagenesisrecomp/LICENSE.md \
   --notices segagenesisrecomp/THIRD-PARTY-LICENSES.md \
   --readme release/README.txt \

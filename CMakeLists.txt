@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ThunderForceIVRecomp VERSION 0.1.18 LANGUAGES C CXX)
+project(ThunderForceIVRecomp VERSION 0.1.20 LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(TF4_ROM "" CACHE FILEPATH "Unmodified US cartridge dump")
@@ -48,7 +48,9 @@ if(TF4_RUNNER)
     target_compile_definitions(ThunderForceIVRecomp PRIVATE ${TF4_DEFINITIONS})
     target_include_directories(ThunderForceIVRecomp PRIVATE ${TF4_INCLUDES})
     if(WIN32)
-        target_include_directories(ThunderForceIVRecomp PRIVATE "${SDL_BUNDLE}/include")
+        enable_language(RC)
+        target_sources(ThunderForceIVRecomp PRIVATE assets/icon/ThunderForceIV.rc)
+        target_include_directories(ThunderForceIVRecomp PRIVATE "${SDL_BUNDLE}/include" "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon")
         if(MSVC)
             target_compile_options(ThunderForceIVRecomp PRIVATE /bigobj /utf-8)
         elseif(MINGW)
@@ -79,6 +81,9 @@ if(TF4_RUNNER AND TF4_LAUNCHER)
     target_compile_definitions(ThunderForceIVRecomp PRIVATE GENESIS_DEFAULT_VIEW_MODE=2)
     # The shared asset set carries Sonic 1's fallback cover; drop it.
     add_custom_command(TARGET ThunderForceIVRecomp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/icon-1024.png"
+            "$<TARGET_FILE_DIR:ThunderForceIVRecomp>/assets/img/starfighter.png"
         COMMAND ${CMAKE_COMMAND} -E rm -f
             "$<TARGET_FILE_DIR:ThunderForceIVRecomp>/assets/img/boxart_sonic1.tga")
 endif()
@@ -110,9 +115,12 @@ if(APPLE AND TF4_RUNNER AND TF4_MACOS_BUNDLE)
         endif()
     endif()
     include("${RECOMP_ROOT}/cmake/GenesisRecompMacOS.cmake")
+    set(GENESIS_MACOS_ICON_NAME_PLIST "<key>CFBundleIconName</key><string>Starfighter</string>")
     genesisrecomp_macos_bundle(ThunderForceIVRecomp
         BUNDLE_IDENTIFIER com.buildslop.thunderforceivrecomp
         BUNDLE_NAME ThunderForceIVRecomp
+        ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/ThunderForceIV.icns"
+        RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/macos/Assets.car"
         VERSION "${PROJECT_VERSION}"
         RUNTIME_LIBRARIES ${_tf4_runtime_libs})
 endif()

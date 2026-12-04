@@ -1,4 +1,4 @@
-Thunder Force IV Recomp 0.1.18 on macOS
+Thunder Force IV Recomp 0.1.20 on macOS
 ======================================
 Requires an Apple silicon Mac running macOS 13 or later.
 
