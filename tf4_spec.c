@@ -267,7 +267,8 @@ static uint16_t menu_pause_pad(int *request, uint16_t pad)
 {
     const uint16_t start = 0x80;
     int paused = glue_peek16(0xfff300) != 0;
-    if (!paused && (glue_peek16(0xfff2fa) != 1 || glue_peek16(0xfff150) ||
+    if (!paused && (glue_peek16(0xfff2fa) != 1 || glue_peek16(0xfff2fe) ||
+                    glue_peek16(0xfff150) ||
                     glue_peek16(0xfff302) || (int16_t)glue_peek16(0xfff2f0) < 0)) {
         *request = -1;
         return pad;
